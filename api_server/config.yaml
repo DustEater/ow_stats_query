@@ -1,0 +1,145 @@
+# ============================================================================
+# 守望先锋数据查询 Web API —— 生产部署配置
+# ============================================================================
+# 所有字段都可以通过环境变量覆盖（便于 Docker / systemd 部署）
+# 环境变量列表：
+#   OW_SERVER_HOST, OW_SERVER_PORT, OW_SERVER_API_KEY, OW_SERVER_CORS_ORIGINS
+#   OW_LLM_API_KEY, OW_LLM_BASE_URL, OW_LLM_MODEL
+#   OW_DASHEN_TOKEN, OW_DASHEN_ROLE_ID
+#   OW_RATE_IP_PER_MIN, OW_RATE_APIKEY_PER_MIN, OW_RATE_USER_PER_MIN, OW_RATE_WINDOW_SEC
+# ============================================================================
+
+# ---------------------------------------------------------------------------
+# 大神账号（必填；多账号自动轮询 + 失败冷却）
+# 建议至少 1 个；3 个以上能显著提升抗风控能力
+# ---------------------------------------------------------------------------
+dashen_accounts:
+  - name: "primary"
+    role_id: 525811241          # TODO: 替换为真实 role_id
+    token: "c8bd6e5bc19d5ceaa94daef015eee977"   # TODO: 替换为真实 token
+    enabled: true
+  # 可选：第二、第三个账号
+  # - name: "secondary"
+  #   role_id: 0
+  #   token: ""
+  #   enabled: true
+  # - name: "tertiary"
+  #   role_id: 0
+  #   token: ""
+  #   enabled: true
+
+dashen_global:
+  dashen_dts: 2026
+  dashen_server: 1
+  # 单账号每秒最大请求数（超过会被应用层排队）
+  account_max_requests_per_second: 5
+  account_failure_cooldown_seconds: 120
+  max_concurrent_requests: 3
+  burst_concurrent_requests: 6
+
+# ---------------------------------------------------------------------------
+# 网络 & 代理
+#   - upstream_proxies：向大神 API 发请求时使用的出口代理列表；留空表示直连
+# ---------------------------------------------------------------------------
+network:
+  upstream_proxies: []
+  # 例：["http://user:pass@proxy1.example.com:8080", "http://user:pass@proxy2.example.com:8080"]
+  patch_notes_use_international_proxy: false
+  patch_notes_international_proxy: ""
+  http_timeout_seconds: 30
+  connect_timeout_seconds: 5
+
+# ---------------------------------------------------------------------------
+# AI 锐评（文本生成）
+# ---------------------------------------------------------------------------
+analysis:
+  enable_ai_match_replies: true
+  provider: "siliconflow"
+  api_key: "sk-lbjbqgiiunsrpzfdyhzqbkdvuegolypsmjnvwiqvjewfxzge"
+  base_url: "https://api.siliconflow.cn/v1"
+  model: "deepseek-ai/DeepSeek-V4-Flash"
+  llm_timeout_seconds: 20
+  custom_persona_prompt: "请扮演科比·布莱恩特，用他偏执而热血的黑曼巴精神和标志性口吻点评这局守望对局。如果打得好，给予热血的曼巴赞赏；如果表现极差，请毫不留情、最犀利地用毒舌吐槽鞭策他。用简体中文输出。"
+
+# ---------------------------------------------------------------------------
+# 输出格式
+# ---------------------------------------------------------------------------
+output:
+  prefer_image_for_profile: true
+  prefer_image_for_match: true
+  prefer_image_for_match_detail: true
+  prefer_image_for_summary: true
+  prefer_image_for_rank_history: true
+  prefer_image_for_strength: true
+  prefer_image_for_pick_rate: true
+  prefer_image_for_shop: true
+  prefer_image_for_patch_notes: true
+
+# ---------------------------------------------------------------------------
+# 功能开关
+# ---------------------------------------------------------------------------
+features:
+  enable_profile: true
+  enable_match: true
+  enable_match_detail: true
+  enable_rank_history: true
+  enable_quick_strength: true
+  enable_competitive_strength: true
+  enable_summary: true
+  enable_pick_rate: true
+  enable_shop: true
+  enable_patch_notes: true
+  enable_identity_search: true
+
+bindings_file: "bindings.json"
+
+# ============================================================================
+# 生产部署 —— 服务器配置
+# ============================================================================
+server:
+  # 本机 127.0.0.1 监听，外网走 Nginx 反代；不要直接监听 0.0.0.0
+  host: "127.0.0.1"
+  port: 41888
+
+  # ======== 鉴权（强烈建议填一个长随机字符串；可用 openssl rand -hex 32 生成）========
+  # 调用方需要带 HTTP Header: X-API-Key: <这里的值>
+  api_key: "123123"
+
+  # ======== CORS 允许来源（严格模式）========
+  # 填入实际的前端域名；只有这些 Origin 才能跨域调用
+  # 示例：["https://owapi.example.com", "https://www.example.com"]
+  cors_origins:
+    - "https://your-frontend.example.com"
+    - "https://localhost:5173"
+    - "https://127.0.0.1:5173"
+
+  # 是否在 /docs 暴露 Swagger UI（生产环境建议关闭）
+  enable_docs: false
+
+# ============================================================================
+# 应用层速率限制（与 Nginx 层双保险）
+# ============================================================================
+rate_limit:
+  requests_per_ip_per_minute: 60
+  requests_per_api_key_per_minute: 300
+  requests_per_user_token_per_minute: 30
+  window_seconds: 60
+
+# ============================================================================
+# 缓存策略（由 cache.py 驱动；TTL 为秒）
+# ============================================================================
+cache:
+  max_size: 10000
+  ttl_profile_seconds: 600
+  ttl_matches_seconds: 300
+  ttl_match_detail_seconds: 3600
+  ttl_analyze_seconds: 1800
+  ttl_rank_history_seconds: 3600
+  ttl_strength_seconds: 300
+  ttl_summary_seconds: 43200
+  ttl_sameplay_seconds: 600
+  ttl_pick_rate_seconds: 21600
+  ttl_hero_perk_seconds: 86400
+  ttl_hero_wiki_seconds: 3600
+  ttl_shop_seconds: 3600
+  ttl_patch_notes_seconds: 21600

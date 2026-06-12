@@ -1,0 +1,94 @@
+# ============================================================================
+# OW API Server —— systemd unit 模板
+# ----------------------------------------------------------------------------
+# 使用步骤：
+#   1) 把本文件复制到 /etc/systemd/system/ow-api.service
+#      注意：若你当前是非 root 用户，用：
+#         sudo cp deploy/ow-api.service.example /etc/systemd/system/ow-api.service
+#   2) 修改下面的 User= 、WorkingDirectory=、Environment 等行
+#   3) sudo systemctl daemon-reload
+#      sudo systemctl enable --now ow-api
+#   4) 查看日志：journalctl -u ow-api -f --since today
+# ============================================================================
+
+[Unit]
+Description=Overwatch Stats Web API (FastAPI + Uvicorn)
+Documentation=https://github.com/your-repo/astrbot_plugin_ow_dashen
+After=network.target
+
+[Service]
+Type=simple
+# —— 修改为运行这个服务的 Unix 用户（不要用 root）——
+User=owapi
+Group=owapi
+
+# —— 项目根目录（绝对路径）——
+WorkingDirectory=/opt/ow-api
+
+# —— 启动命令 ——
+# 方案 A：用项目内的 venv（推荐）
+#   cd /opt/ow-api && python3 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
+ExecStart=/opt/ow-api/.venv/bin/python -m uvicorn \
+    api_server.main:app \
+    --host 127.0.0.1 \
+    --port 8080 \
+    --workers 2 \
+    --loop uvloop \
+    --timeout-keep-alive 30 \
+    --timeout-graceful-shutdown 10 \
+    --proxy-headers \
+    --forwarded-allow-ips='*'
+
+# 方案 B：直接用系统 python（不推荐）
+# ExecStart=/usr/bin/python3 -m uvicorn api_server.main:app --host 127.0.0.1 --port 8080 --workers 2
+
+# —— 环境变量（覆盖 config.yaml 里的敏感字段，避免把密钥写进仓库）——
+# 生成方式：openssl rand -hex 32
+Environment=OW_SERVER_API_KEY=REPLACE_WITH_A_LONG_RANDOM_STRING
+Environment=OW_SERVER_HOST=127.0.0.1
+Environment=OW_SERVER_PORT=8080
+Environment=OW_SERVER_CORS_ORIGINS=https://your-frontend.example.com,https://www.example.com
+Environment=OW_LLM_API_KEY=sk-replace-with-your-real-api-key
+Environment=OW_LLM_BASE_URL=https://api.siliconflow.cn/v1
+Environment=OW_LLM_MODEL=deepseek-ai/DeepSeek-V4-Flash
+# 应用层速率限制
+Environment=OW_RATE_IP_PER_MIN=60
+Environment=OW_RATE_APIKEY_PER_MIN=300
+Environment=OW_RATE_USER_PER_MIN=30
+Environment=OW_RATE_WINDOW_SEC=60
+# 大神账号（若不想写进 yaml，可以通过环境变量注入第一个账号）
+# Environment=OW_DASHEN_TOKEN=replace-with-dashen-token
+# Environment=OW_DASHEN_ROLE_ID=525811241
+
+# —— 进程健康 & 重启 ——
+Restart=always
+RestartSec=3
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+# —— 资源限制（防止意外吃光机器内存/CPU）——
+# 每个 worker 大约 500MB → 2 个 worker = 1GB；留一点余量
+MemoryMax=2G
+CPUQuota=200%
+
+# —— 进程隔离（让 systemd 管理进程树，不会出现孤儿）——
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=15
+# 进程退出后自动清理残留文件
+PrivateTmp=true
+# 不让它读 /home 下其他人的文件（按需开启；如果绑定文件在 /home/owapi 下没问题）
+# ProtectHome=read-only
+ProtectSystem=strict
+# 日志目录可写
+ReadWritePaths=/opt/ow-api /var/log/ow-api
+# 不能访问一些敏感系统调用
+NoNewPrivileges=true
+
+# 标准输出走 journald（用 journalctl -u ow-api 看）
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=ow-api
+
+[Install]
+WantedBy=multi-user.target
