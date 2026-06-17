@@ -27,6 +27,7 @@ class AppState:
     identity_search: Any = None
     hero_perk: Any = None
     hero_wiki: Any = None
+    review: Any = None
     match_detail_recorder: Any = None
     llm_client: Any = None
     bindings_manager: Any = None
@@ -147,6 +148,16 @@ async def initialize_modules(cfg: Dict[str, Any]) -> AppState:
         state.summary = DashenSummaryModule(search_module=state.bnet_search)
 
         try:
+            from overstats.src.modules.dashen_review.service import DashenReviewModule
+
+            state.review = DashenReviewModule(
+                api_client=state.api_client,
+                search_module=state.bnet_search,
+            )
+        except Exception as e:
+            logger.warning(f"复盘模块加载失败: {e}")
+
+        try:
             from overstats.src.modules.dashen_sameplay.service import DashenSameplayModule
             from overstats.src.modules.dashen_match.requests import DashenMatchRequests
 
@@ -180,6 +191,37 @@ async def initialize_modules(cfg: Dict[str, Any]) -> AppState:
     except Exception as e:
         logger.warning(f"LLM 客户端初始化失败: {e}")
         state.llm_client = None
+
+    # 6. 绑定系统（bindings_manager）—— 无需账号，必需初始化
+    try:
+        from .bindings import BindingsManager
+
+        # 读取路径：优先使用顶层 bindings_file（支持相对路径 & 绝对路径）
+        # 相对路径以 api_server 目录为基准，避免依赖启动 cwd
+        raw_path = ""
+        if isinstance(cfg, dict):
+            raw_path = str(cfg.get("bindings_file") or "").strip()
+        api_server_dir = Path(__file__).resolve().parent
+
+        if not raw_path:
+            file_path = api_server_dir / "data" / "bindings.json"
+            file_path.parent.mkdir(parents=True, exist_ok=True)
+        elif Path(raw_path).is_absolute():
+            file_path = Path(raw_path)
+            file_path.parent.mkdir(parents=True, exist_ok=True)
+        else:
+            # 相对路径：优先在 api_server 目录下解析；如进程 cwd 已存在同名文件也兼容
+            candidate = api_server_dir / raw_path
+            if not candidate.exists() and (Path.cwd() / raw_path).exists():
+                candidate = Path.cwd() / raw_path
+            candidate.parent.mkdir(parents=True, exist_ok=True)
+            file_path = candidate
+
+        state.bindings_manager = BindingsManager(str(file_path))
+        logger.info("绑定系统已就绪，存储文件: %s", file_path)
+    except Exception as e:
+        logger.warning("绑定系统初始化失败: %s", e)
+        state.bindings_manager = None
 
     state.initialized = True
     logger.info("应用模块初始化完成")

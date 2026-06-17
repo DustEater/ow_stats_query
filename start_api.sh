@@ -33,9 +33,11 @@ fi
 source .venv/bin/activate
 
 # --- 3. 安装/更新依赖 ---
-echo "[3/4] 检查并安装依赖..."
-pip install --quiet --upgrade pip
-pip install --quiet fastapi 'uvicorn[standard]' pyyaml httpx Pillow
+# 使用国内镜像源（清华 TUNA），避免网络超时
+PIP_INDEX_URL="${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}"
+echo "[3/4] 检查并安装依赖 (镜像源: $PIP_INDEX_URL)..."
+pip install --quiet --upgrade pip --index-url "$PIP_INDEX_URL" --trusted-host pypi.tuna.tsinghua.edu.cn
+pip install --quiet -r requirements_for_api.txt --index-url "$PIP_INDEX_URL" --trusted-host pypi.tuna.tsinghua.edu.cn
 
 # --- 4. 启动服务 ---
 HOST="${OW_SERVER_HOST:-127.0.0.1}"

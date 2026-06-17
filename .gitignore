@@ -57,6 +57,7 @@ bindings.json
 cache/
 *.cache
 *.tmp
+data/ow_api/overstats/cache_img/
 
 # ===== 本地私有配置（如果存在）=====
 # 约定：真正的生产密钥放在 .local.yaml 或 .env，不提交到仓库

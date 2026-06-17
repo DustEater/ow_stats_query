@@ -5,7 +5,6 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ..app_context import AppState
-from ..cache import get_or_create_cache
 from ..response_utils import error_response, image_response, text_response
 from .utils import (
     ResolvedTarget,
@@ -15,10 +14,6 @@ from .utils import (
 )
 
 router = APIRouter(prefix="/api", tags=["sameplay"])
-
-_SAMEPLAY_TTL = 600  # 10 分钟
-_SAMEPLAY_DETAIL_TTL = 3600
-_SAMEPLAY_ANALYZE_TTL = 3600
 
 
 def _target_base(target: ResolvedTarget) -> str:
@@ -39,10 +34,8 @@ async def get_sameplay(
     tag2 = player2.strip()
     if not tag2 or "#" not in tag2:
         return error_response("player2 格式不正确（需要包含 #）", 400)
-    cache = await get_or_create_cache("sameplay", default_ttl_seconds=_SAMEPLAY_TTL, max_size=2000)
-    key = "{0}|vs={1}|limit={2}".format(_target_base(target), tag2.lower(), limit)
 
-    async def _compute():
+    try:
         method = None
         for name in ("query_sameplay_matches", "query_sameplay", "query", "get_sameplay"):
             candidate = getattr(state.sameplay, name, None)
@@ -52,7 +45,7 @@ async def get_sameplay(
         if method is None:
             raise HTTPException(status_code=500, detail="同玩模块接口不匹配")
         try:
-            return await method(
+            result = await method(
                 bnet_id_1=target.effective_bnet_id,
                 bnet_id_2=tag2,
                 customer_token_1=target.customer_token,
@@ -60,10 +53,8 @@ async def get_sameplay(
                 render=False,
             )
         except TypeError:
-            return await method(target.effective_bnet_id, tag2, limit)
+            result = await method(target.effective_bnet_id, tag2, limit)
 
-    try:
-        result = await cache.get_or_compute(key, _compute, ttl_seconds=_SAMEPLAY_TTL)
         if result is None:
             return error_response("同玩查询失败", 500)
         if hasattr(result, "image") and result.image:
@@ -79,7 +70,7 @@ async def get_sameplay(
     except HTTPException:
         raise
     except Exception as exc:
-        return error_response("查询失败：{0}: {1}".format(type(exc).__name__, exc), 500)
+        return error_response("查询失败：{0}".format(type(exc).__name__, exc), 500)
 
 
 @router.get("/sameplay-detail")
@@ -94,27 +85,23 @@ async def get_sameplay_detail(
     tag2 = player2.strip()
     if not tag2 or "#" not in tag2:
         return error_response("player2 格式不正确（需要包含 #）", 400)
-    cache = await get_or_create_cache("sameplay_detail", default_ttl_seconds=_SAMEPLAY_DETAIL_TTL, max_size=3000)
-    key = "{0}|vs={1}|idx={2}".format(_target_base(target), tag2.lower(), index)
 
-    async def _compute():
+    try:
         from overstats.src.modules.dashen_match.requests import DashenMatchQuery
 
         query = DashenMatchQuery(
             customer_token=target.customer_token,
             bnet_id=target.effective_bnet_id,
         )
-        return await state.match.query_match_detail_by_index(query, index - 1, render=True)
+        result = await state.match.query_match_detail_by_index(query, index - 1, render=True)
 
-    try:
-        result = await cache.get_or_compute(key, _compute, ttl_seconds=_SAMEPLAY_DETAIL_TTL)
         if result and getattr(result, "image", None):
             return image_response(result.image, fallback_text="同玩详情 #{0}".format(index))
         return text_response("同玩详情 #{0}（{1} & {2}）".format(index, target.display_name, tag2))
     except HTTPException:
         raise
     except Exception as exc:
-        return error_response("查询失败：{0}: {1}".format(type(exc).__name__, exc), 500)
+        return error_response("查询失败：{0}".format(type(exc).__name__, exc), 500)
 
 
 @router.get("/sameplay-analyze")
@@ -134,25 +121,21 @@ async def sameplay_analyze(
         and state.llm_client.enabled
         and (state.config.get("analysis") or {}).get("enable_ai_match_replies", True)
     )
-    cache = await get_or_create_cache("sameplay_analyze", default_ttl_seconds=_SAMEPLAY_ANALYZE_TTL, max_size=3000)
-    key = "{0}|vs={1}|idx={2}|llm={3}".format(_target_base(target), tag2.lower(), index, int(bool(llm_enabled)))
 
-    async def _compute():
+    try:
         from overstats.src.modules.dashen_match.requests import DashenMatchQuery
 
         query = DashenMatchQuery(
             customer_token=target.customer_token,
             bnet_id=target.effective_bnet_id,
         )
-        return await state.match.query_match_detail_replies(
+        result = await state.match.query_match_detail_replies(
             query=query,
             index=index - 1,
             show_all_heroes=True,
             analyze=llm_enabled,
         )
 
-    try:
-        result = await cache.get_or_compute(key, _compute, ttl_seconds=_SAMEPLAY_ANALYZE_TTL)
         replies = getattr(result, "replies", []) or []
         items = []
         for reply in replies:
@@ -188,4 +171,4 @@ async def sameplay_analyze(
     except HTTPException:
         raise
     except Exception as exc:
-        return error_response("查询失败：{0}: {1}".format(type(exc).__name__, exc), 500)
+        return error_response("查询失败：{0}".format(type(exc).__name__, exc), 500)

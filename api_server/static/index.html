@@ -298,8 +298,100 @@
         });
     }
 
+    // ==================================================
+    // 绑定状态管理
+    // ==================================================
+    const LS_BIND_TAG_KEY = "ow_user_battletag"; // 可选：在 localStorage 存一下当前绑定的 tag，减少一次 my-bind 调用
+    let currentBattletag = localStorage.getItem(LS_BIND_TAG_KEY) || ""; // 当前已绑定的账号（供显示用）
+
+    function clearAllCaches() {
+      // 1. 清理请求级数据缓存（DATA_CACHE）
+      for (const k of Object.keys(DATA_CACHE)) {
+        delete DATA_CACHE[k];
+      }
+      // 2. 清理 UI 级缓存（sectionCache）
+      sectionCache = {};
+      try { localStorage.removeItem(UI_CACHE_KEY); } catch (_) {}
+      // 3. 若当前 section 正在展示，清空界面上的结果
+      const resultEl = document.getElementById("result");
+      if (resultEl) resultEl.innerHTML = "";
+      const statusEl = document.getElementById("status");
+      if (statusEl) { statusEl.textContent = ""; statusEl.className = "status"; }
+    }
+
+    function setBindBoxState(state) {
+      // state: "unbound" | "bound"
+      const input = document.getElementById("battletagInput");
+      const btn = document.getElementById("bindBtn");
+      if (state === "bound") {
+        input.placeholder = currentBattletag || "已绑定";
+        input.value = "";
+        input.disabled = true;
+        btn.textContent = "解绑";
+        btn.className = "btn"; // 解绑按钮用普通样式
+      } else {
+        input.placeholder = "BattleTag#1234";
+        input.value = "";
+        input.disabled = false;
+        btn.textContent = "绑定";
+        btn.className = "btn primary";
+      }
+    }
+
+    async function initBindBox() {
+      // 启动时检查当前 token 的绑定状态
+      if (!userToken) return;
+      try {
+        const url = "/api/my-bind?token=" + encodeURIComponent(userToken);
+        const resp = await fetch(url, { cache: "no-store" });
+        if (resp.ok) {
+          const data = await resp.json();
+          if (data && data.success) {
+            currentBattletag = data.display_name || data.battletag || "";
+            if (currentBattletag) localStorage.setItem(LS_BIND_TAG_KEY, currentBattletag);
+            setBindBoxState("bound");
+            setStatus(`已绑定：${currentBattletag}`, "ok");
+            return;
+          }
+        }
+      } catch (_) {}
+      // 未绑定
+      currentBattletag = "";
+      try { localStorage.removeItem(LS_BIND_TAG_KEY); } catch (_) {}
+      setBindBoxState("unbound");
+    }
+
     document.getElementById("bindBtn").onclick = async () => {
-      const tag = document.getElementById("battletagInput").value.trim();
+      const input = document.getElementById("battletagInput");
+      const btnText = document.getElementById("bindBtn").textContent.trim();
+
+      if (btnText === "解绑") {
+        // ---- 解绑 ----
+        if (!userToken) {
+          setStatus("没有 token，无法解绑", "err");
+          return;
+        }
+        setStatus("正在解绑…");
+        try {
+          const url = "/api/unbind?token=" + encodeURIComponent(userToken);
+          const r = await fetch(url, { method: "POST", cache: "no-store" }).then(x => x.json());
+          if (r.success) {
+            currentBattletag = "";
+            try { localStorage.removeItem(LS_BIND_TAG_KEY); } catch (_) {}
+            setBindBoxState("unbound");
+            clearAllCaches();
+            setStatus("已解绑，可以重新绑定新账号", "ok");
+          } else {
+            setStatus(`解绑失败：${r.error || r.message || ''}`, "err");
+          }
+        } catch (e) {
+          setStatus(`网络错误：${e.message}`, "err");
+        }
+        return;
+      }
+
+      // ---- 绑定 ----
+      const tag = input.value.trim();
       if (!tag || !tag.includes("#")) {
         setStatus("请输入正确的 BattleTag（形如 名字#数字）", "err");
         return;
@@ -311,9 +403,13 @@
       }
       const url = `/api/bind?token=${encodeURIComponent(userToken)}&battletag=${encodeURIComponent(tag)}`;
       setStatus("正在绑定…");
-      const r = await fetch(url, { method: "POST" }).then(x => x.json());
+      const r = await fetch(url, { method: "POST", cache: "no-store" }).then(x => x.json());
       if (r.success) {
-        setStatus(`已绑定：${r.battletag}`, "ok");
+        currentBattletag = r.display_name || r.battletag || tag;
+        if (currentBattletag) localStorage.setItem(LS_BIND_TAG_KEY, currentBattletag);
+        setBindBoxState("bound");
+        clearAllCaches(); // 切换账号必须清理缓存
+        setStatus(`已绑定：${currentBattletag}`, "ok");
       } else {
         setStatus(`绑定失败：${r.error || r.message || ''}`, "err");
       }
@@ -357,10 +453,42 @@
         title: "🤖 对局锐评 (含 AI)",
         fields: [
           { key: "battletag", label: "BattleTag（留空用绑定账号）", type: "text" },
-          { key: "index", label: "序号 (从 1 开始)", type: "number", default: 1, min: 1 },
+          {
+            key: "analysis_mode",
+            label: "分析范围",
+            type: "select",
+            options: [
+              { v: "single", label: "单场锐评（按序号分析）" },
+              { v: "multi", label: "多场复盘（分析最近 N 场）" },
+            ],
+            default: "single",
+          },
+          { key: "index", label: "序号 (单场锐评时用，从 1 开始)", type: "number", default: 1, min: 1 },
+          {
+            key: "limit",
+            label: "最近 N 场 (多场复盘时用)",
+            type: "select",
+            options: [
+              { v: "10", label: "10 场" },
+              { v: "20", label: "20 场" },
+              { v: "30", label: "30 场" },
+              { v: "50", label: "50 场" },
+            ],
+            default: "20",
+          },
+          {
+            key: "use_ai",
+            label: "启用 AI 评价",
+            type: "select",
+            options: [
+              { v: "true", label: "是" },
+              { v: "false", label: "否" },
+            ],
+            default: "true",
+          },
         ],
         endpoint: "/api/analyze",
-        btnText: "开始锐评",
+        btnText: "开始分析",
       },
       rank: {
         title: "🏆 段位历史",
@@ -530,7 +658,7 @@
       ["profile", "📊 资料"],
       ["matches", "📋 战绩"],
       ["match_detail", "🎯 对局详情"],
-      ["analyze", "🤖 锐评"],
+      ["analyze", "🤖 锐评/复盘"],
       ["rank", "🏆 段位"],
       ["quick_strength", "⚡ 快速强度"],
       ["comp_strength", "💪 竞技强度"],
@@ -558,6 +686,111 @@
 
     let currentSection = "profile";
 
+    // ==================================================
+    // Section-level result cache (保留每个选项的最后结果，
+    // 避免切换选项后重新生成图片/文本)
+    // ==================================================
+    // ============================================================
+    // 前端请求级缓存（替代服务端内存缓存，降低服务器压力）
+    // ============================================================
+    // dataCache: { [cacheKey]: { respData: Object, cachedAt: number } }
+    //   - cacheKey = sectionKey + "|" + 排序后的 query string
+    //   - respData 是接口返回的原始 JSON（含图片 base64）
+    //   - 仅写入内存，不落盘到 localStorage，避免大 base64 占满磁盘配额
+    // uiCache:   { [sectionKey]: { html, statusText, statusClass, fields, cachedAt } }
+    //   - 切换 tab 时恢复界面；html 只保留内存
+    // ============================================================
+    const DATA_CACHE = {};
+    const UI_CACHE_KEY = "ow_section_uicache_v1";
+    const DEFAULT_TTL = 10 * 60 * 1000; // 若 section 未声明 ttl，则默认 10 分钟
+
+    // 给所有 SECTIONS 补一个默认 ttl（毫秒）
+    (function () {
+      const ttlMap = {
+        profile: 10 * 60 * 1000,
+        matches: 5 * 60 * 1000,
+        match_detail: 60 * 60 * 1000,
+        analyze: 30 * 60 * 1000,
+        rank: 60 * 60 * 1000,
+        quick_strength: 5 * 60 * 1000,
+        comp_strength: 5 * 60 * 1000,
+        sameplay: 10 * 60 * 1000,
+        sameplay_detail: 60 * 60 * 1000,
+        sameplay_analyze: 60 * 60 * 1000,
+        summary: 30 * 60 * 1000,
+        pick_rate: 6 * 60 * 60 * 1000,
+        hero_perk: 24 * 60 * 60 * 1000,
+        hero_wiki: 60 * 60 * 1000,
+        shop: 60 * 60 * 1000,
+        patch: 24 * 60 * 60 * 1000,
+        search: 10 * 60 * 1000,
+        self_check: 5 * 60 * 1000,
+      };
+      for (const k of Object.keys(ttlMap)) {
+        if (SECTIONS[k] && SECTIONS[k].ttl === undefined) {
+          SECTIONS[k].ttl = ttlMap[k];
+        }
+      }
+    })();
+
+    let sectionCache = (function () {
+      try {
+        const raw = localStorage.getItem(UI_CACHE_KEY);
+        if (!raw) return {};
+        const obj = JSON.parse(raw);
+        return obj && typeof obj === "object" ? obj : {};
+      } catch (_) {
+        return {};
+      }
+    })();
+
+    function persistSectionCache() {
+      try {
+        localStorage.setItem(UI_CACHE_KEY, JSON.stringify(sectionCache));
+      } catch (_) { /* 静默失败 */ }
+    }
+
+    function setSectionCache(key, payload) {
+      if (!key) return;
+      sectionCache[key] = {
+        html: (payload && payload.html) || "",
+        statusText: (payload && payload.statusText) || "",
+        statusClass: (payload && payload.statusClass) || "",
+        cachedAt: Date.now(),
+        fields: (payload && payload.fields) || {},
+      };
+      persistSectionCache();
+    }
+
+    function clearSectionCache(key) {
+      if (!key) return;
+      delete sectionCache[key];
+      persistSectionCache();
+    }
+
+    // ---------- 新的请求级缓存 ----------
+    function buildDataCacheKey(sectionKey, qs) {
+      // sectionKey + 排序后的 query
+      return sectionKey + "|" + qs;
+    }
+
+    function getDataCache(sectionKey, qs) {
+      const key = buildDataCacheKey(sectionKey, qs);
+      const entry = DATA_CACHE[key];
+      if (!entry) return null;
+      const ttl = (SECTIONS[sectionKey] && SECTIONS[sectionKey].ttl) || DEFAULT_TTL;
+      if (Date.now() - entry.cachedAt > ttl) {
+        delete DATA_CACHE[key];
+        return null;
+      }
+      return entry.respData;
+    }
+
+    function setDataCache(sectionKey, qs, respData) {
+      const key = buildDataCacheKey(sectionKey, qs);
+      DATA_CACHE[key] = { respData: respData, cachedAt: Date.now() };
+    }
+
     function renderNav() {
       const nav = document.getElementById("nav");
       nav.innerHTML = "";
@@ -572,6 +805,8 @@
         if (enabled) {
           el.onclick = () => {
             currentSection = key;
+            // 同步选项到 URL hash，刷新后仍停留在同一选项
+            try { history.replaceState(null, "", "#" + key); } catch (_) {}
             renderNav();
             renderSection();
           };
@@ -593,6 +828,10 @@
       const formArea = document.getElementById("formArea");
       formArea.innerHTML = "";
       const values = {};
+
+      // 从缓存还原上次填写的表单值（对有 default 的字段仍保留默认，缓存优先）
+      const cached = sectionCache[currentSection];
+      const cachedFields = cached ? (cached.fields || {}) : {};
 
       s.fields.forEach(f => {
         const wrap = document.createElement("div");
@@ -616,6 +855,10 @@
           if (f.min != null) input.min = f.min;
           if (f.max != null) input.max = f.max;
         }
+        // 缓存的表单值 > 默认
+        if (cachedFields[f.key] != null && cachedFields[f.key] !== "") {
+          input.value = cachedFields[f.key];
+        }
         input.dataset.key = f.key;
         wrap.appendChild(input);
         formArea.appendChild(wrap);
@@ -630,8 +873,18 @@
       btn.onclick = () => runQuery(s, values);
       actions.appendChild(btn);
 
-      document.getElementById("result").innerHTML = "";
-      setStatus("");
+      // 如果已有缓存结果 → 直接恢复（图片/文本 + 状态栏）；否则清空
+      const resultEl = document.getElementById("result");
+      const statusEl = document.getElementById("status");
+      if (cached && cached.html) {
+        resultEl.innerHTML = cached.html;
+        statusEl.className = "status " + (cached.statusClass || "");
+        statusEl.textContent = cached.statusText || "";
+      } else {
+        resultEl.innerHTML = "";
+        statusEl.textContent = "";
+        statusEl.className = "status";
+      }
     }
 
     async function runQuery(s, values) {
@@ -640,17 +893,59 @@
         await ensureToken();
         if (userToken) params.append("token", userToken);
       }
+      // 判断是否是锐评/复盘的动态分支
+      let endpoint = s.endpoint;
+      let modeValue = null;
       for (const [k, el] of Object.entries(values)) {
         const v = (el.value || "").trim();
+        if (k === "analysis_mode") {
+          modeValue = v;
+        }
         if (v) params.append(k, v);
       }
+      // 动态分支：根据 analysis_mode 选择不同 API 端点
+      if (currentSection === "analyze" && modeValue) {
+        if (modeValue === "single") {
+          endpoint = "/api/analyze";
+          // 单场模式：移除多场相关字段
+          params.delete("limit");
+          params.delete("use_ai");
+          params.delete("analysis_mode");
+        } else if (modeValue === "multi") {
+          endpoint = "/api/review";
+          // 多场模式：移除单场相关字段
+          params.delete("index");
+          params.delete("analysis_mode");
+        }
+      }
       const qs = params.toString();
-      const url = s.endpoint + (qs ? "?" + qs : "");
-      setStatus("查询中…");
+      const url = endpoint + (qs ? "?" + qs : "");
       const resultEl = document.getElementById("result");
+
+      // ---------- 1. 前端请求级缓存命中 → 直接用缓存结果
+      const sortedQs = qs; // 已按参数顺序生成，无需额外排序
+      const cachedData = getDataCache(currentSection, sortedQs);
+      if (cachedData && cachedData.success) {
+        setStatus("缓存命中（前端缓存）", "ok");
+        resultEl.innerHTML = "";
+        renderResult(cachedData, s);
+        // UI 缓存也更新
+        const fieldVals = {};
+        for (const [k, el] of Object.entries(values)) fieldVals[k] = (el.value || "").trim();
+        setSectionCache(currentSection, {
+          html: resultEl.innerHTML,
+          statusText: "缓存命中（前端缓存）",
+          statusClass: "ok",
+          fields: fieldVals,
+        });
+        return;
+      }
+
+      // ---------- 2. 未命中 → 请求服务器
+      setStatus("查询中…");
       resultEl.innerHTML = "";
       try {
-        const resp = await fetch(url);
+        const resp = await fetch(url, { cache: "no-store" });
         let data;
         try { data = await resp.json(); }
         catch (_) { data = { success: false, error: "响应不是 JSON 格式", status_code: resp.status }; }
@@ -658,7 +953,6 @@
         if (!data.success) {
           const msg = data.error || (data.detail ? data.detail : '未知错误');
           setStatus(`失败（${data.status_code || resp.status}）：${msg}`, "err");
-          // 同时把错误信息以醒目文本块显示在结果区，避免用户错过
           const errBox = document.createElement("div");
           errBox.className = "text";
           errBox.style.borderColor = "#5a2a2a";
@@ -666,12 +960,40 @@
           errBox.style.whiteSpace = "pre-wrap";
           errBox.textContent = `请求失败 (HTTP ${data.status_code || resp.status})\n\n${msg}`;
           resultEl.appendChild(errBox);
+          // 错误不写入请求级缓存，但仍然更新 UI 缓存
+          const fieldVals = {};
+          for (const [k, el] of Object.entries(values)) fieldVals[k] = (el.value || "").trim();
+          setSectionCache(currentSection, {
+            html: resultEl.innerHTML,
+            statusText: `失败（${data.status_code || resp.status}）：${msg}`,
+            statusClass: "err",
+            fields: fieldVals,
+          });
           return;
         }
         setStatus("查询完成", "ok");
         renderResult(data, s);
+
+        // 写入请求级缓存 + UI 缓存
+        setDataCache(currentSection, sortedQs, data);
+        const fieldVals = {};
+        for (const [k, el] of Object.entries(values)) fieldVals[k] = (el.value || "").trim();
+        setSectionCache(currentSection, {
+          html: resultEl.innerHTML,
+          statusText: "查询完成",
+          statusClass: "ok",
+          fields: fieldVals,
+        });
       } catch (e) {
         setStatus(`网络错误：${e.message}`, "err");
+        const fieldVals = {};
+        for (const [k, el] of Object.entries(values)) fieldVals[k] = (el.value || "").trim();
+        setSectionCache(currentSection, {
+          html: resultEl.innerHTML,
+          statusText: `网络错误：${e.message}`,
+          statusClass: "err",
+          fields: fieldVals,
+        });
       }
     }
 
@@ -725,9 +1047,26 @@
 
     // init
     renderTokenLine();
+    // 从 URL hash 恢复上次选中的选项（例如 #matches）
+    const hashKey = (location.hash || "").replace(/^#/, "").trim();
+    if (hashKey && ENABLED_SECTIONS.has(hashKey) && SECTIONS[hashKey]) {
+      currentSection = hashKey;
+    }
     renderNav();
     renderSection();
+    // 异步初始化绑定状态 + 服务状态
+    initBindBox();
     renderAccountStatus();
+
+    // 支持浏览器前进/后退切换选项
+    window.addEventListener("hashchange", () => {
+      const k = (location.hash || "").replace(/^#/, "").trim();
+      if (k && ENABLED_SECTIONS.has(k) && SECTIONS[k] && k !== currentSection) {
+        currentSection = k;
+        renderNav();
+        renderSection();
+      }
+    });
 
     async function renderAccountStatus() {
       const bar = document.getElementById("accountStatus");

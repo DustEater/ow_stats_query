@@ -46,6 +46,14 @@ from .render import (
 )
 from .requests import DashenMatchDetail, DashenMatchQuery, DashenMatchRequests
 
+try:
+    from overstats.src.modules.ai_prompt import build_match_review_prompt
+except ModuleNotFoundError:
+    try:
+        from src.modules.ai_prompt import build_match_review_prompt
+    except ModuleNotFoundError:
+        build_match_review_prompt = None
+
 
 PLAYER_TOKEN_CACHE_TTL = 600
 PLAYER_TOKEN_CACHE_MAX = 512
@@ -783,20 +791,31 @@ class DashenMatchModule:
         summary_text = generate_match_summary_text(match_data, target_id)
         detailed_text = generate_detailed_stats_text(all_player_details, target_id)
         score_bundle = calculate_match_scores(match_data)
-        persona_prompt = str(getattr(app_config, "ANALYSIS_PERSONA_PROMPT", "") or "").strip()
-        if persona_prompt:
-            persona_prompt = persona_prompt.format(
-                target_id=target_id,
-                anti_pressure=score_bundle["anti_pressure"],
-                teamwork=score_bundle["teamwork"],
-                aggressiveness=score_bundle["aggressiveness"],
-                match_quality=score_bundle["match_quality"],
-            )
 
-        prompt = f"""
+        # 复用 ai_prompt 模块构建 Prompt（含人格化设定、助攻判读补充规则）
+        if build_match_review_prompt is not None:
+            prompt = build_match_review_prompt(
+                config_obj=app_config,
+                target_id=target_id,
+                match_summary_text=summary_text,
+                detailed_stats_text=detailed_text,
+                score_bundle=score_bundle,
+            )
+        else:
+            # 兜底：如果 ai_prompt 不可用，回退到旧的手动构建
+            persona_prompt = str(getattr(app_config, "ANALYSIS_PERSONA_PROMPT", "") or "").strip()
+            if persona_prompt:
+                persona_prompt = persona_prompt.format(
+                    target_id=target_id,
+                    anti_pressure=score_bundle["anti_pressure"],
+                    teamwork=score_bundle["teamwork"],
+                    aggressiveness=score_bundle["aggressiveness"],
+                    match_quality=score_bundle["match_quality"],
+                )
+            prompt = f"""
 {persona_prompt}
 【助攻判读补充规则】
-不要把“助攻低”或“没有助攻”机械地当成负面结论。对于坦克位和输出位，助攻不是通用核心指标。很多英雄的技能机制、收割定位、爆发击杀方式或单点作战方式，本来就不容易稳定获得助攻。除非该英雄本身明显依赖团队增益、控制、挂状态或持续参与混战，且同场其他数据也能证明其协同性偏低，否则禁止写出无意义的“零助攻/助攻少所以表现差”评价。
+不要把"助攻低"或"没有助攻"机械地当成负面结论。对于坦克位和输出位，助攻不是通用核心指标。很多英雄的技能机制、收割定位、爆发击杀方式或单点作战方式，本来就不容易稳定获得助攻。除非该英雄本身明显依赖团队增益、控制、挂状态或持续参与混战，且同场其他数据也能证明其协同性偏低，否则禁止写出无意义的"零助攻/助攻少所以表现差"评价。
 
 【身份】
 请扮演一位资深的电竞数据分析师，根据提供的比赛数据，输出一份犀利、简明扼要的分析报告。
@@ -805,7 +824,7 @@ class DashenMatchModule:
 1. 必须严格使用中文，只输出纯 JSON，不要 markdown，不要解释，不要前后缀。
 2. 分析必须专业、简明、直接，结论要清晰，不能硬夸，不能胡编。
 3. 所有判断都必须以给定数据为准，不得虚构不存在的对局细节。
-4. 如果 JSON 字符串内部需要双引号，请转义为 \\\"，避免输出非法 JSON。
+4. 如果 JSON 字符串内部需要双引号，请转义为 \\\\，避免输出非法 JSON。
 
 【任务】
 1. 客观给焦点玩家评分，只能填 S/A/B/C/D。
@@ -845,9 +864,9 @@ class DashenMatchModule:
 
 【原始比赛数据如下】
 {summary_text}
---------------------------------------------------
+{'-' * 50}
 {detailed_text}
---------------------------------------------------
+{'-' * 50}
 """.strip()
 
         base_url = str(getattr(app_config, "ANALYSIS_BASE_URL", "") or "").strip()
