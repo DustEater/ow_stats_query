@@ -343,25 +343,14 @@ class DashenMatchRequests:
         pages_per_batch: int,
         min_begin_ts: Optional[int],
     ) -> List[Dict[str, Any]]:
-        matches: List[Dict[str, Any]] = []
-        for game_mode in game_modes:
-            page = 1
-            while True:
-                tasks = [
-                    self.api_client.query_match_list(customer_token, game_mode, page=page + offset, season=season)
-                    for offset in range(pages_per_batch)
-                ]
-                batch = await asyncio.gather(*tasks, return_exceptions=True)
-                batch_matches = self._extract_history_batch(batch, min_begin_ts=min_begin_ts)
-                if not batch_matches:
-                    break
-                for match in batch_matches:
-                    match.setdefault("gameMode", game_mode)
-                matches = merge_unique_match_entries(matches, batch_matches)
-                if self._batch_is_older_than(batch_matches, min_begin_ts):
-                    break
-                page += pages_per_batch
-        return matches
+        return await self._fetch_history_for_mode_list(
+            customer_token=customer_token,
+            modes=game_modes,
+            season=season,
+            pages_per_batch=pages_per_batch,
+            min_begin_ts=min_begin_ts,
+            is_fight=False,
+        )
 
     async def _fetch_history_for_fight_modes(
         self,
@@ -372,12 +361,35 @@ class DashenMatchRequests:
         pages_per_batch: int,
         min_begin_ts: Optional[int],
     ) -> List[Dict[str, Any]]:
+        return await self._fetch_history_for_mode_list(
+            customer_token=customer_token,
+            modes=fight_modes,
+            season=season,
+            pages_per_batch=pages_per_batch,
+            min_begin_ts=min_begin_ts,
+            is_fight=True,
+        )
+
+    async def _fetch_history_for_mode_list(
+        self,
+        customer_token: str,
+        *,
+        modes: Sequence[str],
+        season: Optional[int],
+        pages_per_batch: int,
+        min_begin_ts: Optional[int],
+        is_fight: bool,
+    ) -> List[Dict[str, Any]]:
         matches: List[Dict[str, Any]] = []
-        for game_mode in fight_modes:
+        for game_mode in modes:
             page = 1
             while True:
                 tasks = [
-                    self.api_client.fight_query_match_list(customer_token, game_mode, page=page + offset, season=season)
+                    (
+                        self.api_client.fight_query_match_list(customer_token, game_mode, page=page + offset, season=season)
+                        if is_fight
+                        else self.api_client.query_match_list(customer_token, game_mode, page=page + offset, season=season)
+                    )
                     for offset in range(pages_per_batch)
                 ]
                 batch = await asyncio.gather(*tasks, return_exceptions=True)
@@ -385,7 +397,10 @@ class DashenMatchRequests:
                 if not batch_matches:
                     break
                 for match in batch_matches:
-                    match["gameMode"] = game_mode
+                    if is_fight:
+                        match["gameMode"] = game_mode
+                    else:
+                        match.setdefault("gameMode", game_mode)
                 matches = merge_unique_match_entries(matches, batch_matches)
                 if self._batch_is_older_than(batch_matches, min_begin_ts):
                     break

@@ -218,6 +218,7 @@ class DashenMatchModule:
     ) -> None:
         self.requests = DashenMatchRequests(api_client)
         self.search_module = search_module or bnet_search_module
+        self._llm_client: Optional[httpx.AsyncClient] = None
 
     async def query_match_list(self, query: DashenMatchQuery, *, render: bool = True) -> DashenMatchListOutput:
         query, resolved_bnet = await self._resolve_query(query)
@@ -321,6 +322,98 @@ class DashenMatchModule:
         show_all_heroes: bool = False,
         analyze: bool = False,
     ) -> DashenMatchRepliesOutput:
+        resolved_query, resolved_bnet, source_match, detail = await self._resolve_match_detail(
+            query=query,
+            customer_token=customer_token,
+            match_id=match_id,
+            index=index,
+        )
+
+        query_full_id, query_bnet_id = self._resolve_query_ids(
+            resolved_bnet=resolved_bnet,
+            resolved_query=resolved_query,
+            query=query,
+            customer_token=customer_token,
+        )
+
+        main_image = self._render_main_match_image(
+            detail=detail,
+            source_match=source_match,
+            query_full_id=query_full_id,
+            query_bnet_id=query_bnet_id,
+        )
+
+        detail_root = _extract_match_detail_data(detail.payload)
+        ordered_player_ids = self._ordered_player_ids(detail_root)
+        is_competitive_match = self._is_competitive_match(detail_root, detail.match_kind, detail.source_match or source_match)
+
+        replies = self._build_base_replies(
+            detail=detail,
+            ordered_player_ids=ordered_player_ids,
+            is_competitive_match=is_competitive_match,
+            main_image=main_image,
+            show_all_heroes=show_all_heroes,
+            analyze=analyze,
+        )
+
+        if detail.match_kind == "fight":
+            return DashenMatchRepliesOutput(
+                customer_token=customer_token,
+                resolved_bnet=resolved_bnet,
+                replies=replies,
+                match_id=detail.match_id,
+                match_kind=detail.match_kind,
+            )
+
+        focus_player = self._find_focus_player(detail_root, query_full_id=query_full_id, query_bnet_id=query_bnet_id)
+        focus_detail = {
+            "heroList": detail_root.get("heroList") or (focus_player.get("heroList") if focus_player else []) or [],
+            "rankInfo": (focus_player.get("rankInfo") if focus_player else {}) or {},
+        }
+
+        detail_image = render_player_hero_detail(
+            query_full_id,
+            focus_detail,
+            match_game_time_sec=detail_root.get("gameTimeSec"),
+        )
+        detail_image = decorate_rendered_image_header(detail_image, query_full_id, bnet_id=query_bnet_id, subtitle="英雄详细数据")
+        replies.append(_image_reply(detail_image))
+
+        if show_all_heroes:
+            player_details, target_id = await self._build_all_player_details(
+                detail_root,
+                detail.match_id,
+                query_full_id=query_full_id,
+                query_bnet_id=query_bnet_id,
+            )
+            waterfall = render_all_players_waterfall(player_details, match_game_time_sec=detail_root.get("gameTimeSec"))
+            waterfall = decorate_rendered_image_header(waterfall, query_full_id, bnet_id=query_bnet_id, subtitle="全员详细数据")
+            replies.append(_image_reply(waterfall))
+
+            if analyze:
+                analysis_result = await self._build_ai_analysis(
+                    match_data=detail_root,
+                    all_player_details=player_details,
+                    target_id=target_id,
+                )
+                self._append_analysis_replies(replies, analysis_result, focus_detail, detail_root)
+
+        return DashenMatchRepliesOutput(
+            customer_token=customer_token,
+            resolved_bnet=resolved_bnet,
+            replies=replies,
+            match_id=detail.match_id,
+            match_kind=detail.match_kind,
+        )
+
+    async def _resolve_match_detail(
+        self,
+        *,
+        query: Optional[DashenMatchQuery],
+        customer_token: str,
+        match_id: str,
+        index: Optional[int],
+    ) -> tuple[Optional[DashenMatchQuery], Optional[BnetSearchResult], Dict[str, Any], DashenMatchDetail]:
         resolved_query: Optional[DashenMatchQuery] = None
         resolved_bnet: Optional[BnetSearchResult] = None
         source_match: Dict[str, Any] = {}
@@ -363,6 +456,16 @@ class DashenMatchModule:
             source_match = dict(matches[index])
             detail = await self.requests.get_match_detail(customer_token, source_match)
 
+        return resolved_query, resolved_bnet, source_match, detail
+
+    def _resolve_query_ids(
+        self,
+        *,
+        resolved_bnet: Optional[BnetSearchResult],
+        resolved_query: Optional[DashenMatchQuery],
+        query: Optional[DashenMatchQuery],
+        customer_token: str,
+    ) -> tuple[str, str]:
         query_full_id = (
             (resolved_bnet.full_id if resolved_bnet else "")
             or (resolved_query.bnet_id if resolved_query else "")
@@ -370,23 +473,35 @@ class DashenMatchModule:
             or f"token:{customer_token[:8]}"
         )
         query_bnet_id = (resolved_bnet.bnet_id if resolved_bnet else "") or (str(query.bnet_id or "") if query else "")
+        return query_full_id, query_bnet_id
 
+    def _render_main_match_image(
+        self,
+        *,
+        detail: DashenMatchDetail,
+        source_match: Dict[str, Any],
+        query_full_id: str,
+        query_bnet_id: str,
+    ) -> RenderedImage:
         main_image = render_match_detail(
             detail.payload,
             source_match=detail.source_match or source_match,
             query_full_id=query_full_id,
             query_bnet_id=query_bnet_id,
         )
-        main_image = decorate_rendered_image_header(
-            main_image,
-            query_full_id,
-            bnet_id=query_bnet_id,
-            subtitle="角斗对局主战绩" if detail.match_kind == "fight" else "大神对局主战绩",
-        )
+        subtitle = "角斗对局主战绩" if detail.match_kind == "fight" else "大神对局主战绩"
+        return decorate_rendered_image_header(main_image, query_full_id, bnet_id=query_bnet_id, subtitle=subtitle)
 
-        detail_root = _extract_match_detail_data(detail.payload)
-        ordered_player_ids = self._ordered_player_ids(detail_root)
-        is_competitive_match = self._is_competitive_match(detail_root, detail.match_kind, detail.source_match or source_match)
+    def _build_base_replies(
+        self,
+        *,
+        detail: DashenMatchDetail,
+        ordered_player_ids: List[str],
+        is_competitive_match: bool,
+        main_image: RenderedImage,
+        show_all_heroes: bool,
+        analyze: bool,
+    ) -> List[Dict[str, Any]]:
         replies = [
             _meta_reply(
                 "ds_match_detail_players",
@@ -407,76 +522,32 @@ class DashenMatchModule:
             _image_reply(main_image),
         ]
 
-        if detail.match_kind == "fight":
-            if show_all_heroes or analyze:
-                replies.append(_text_reply("角斗对局暂不支持全员详细或 AI锐评。"))
-            return DashenMatchRepliesOutput(
-                customer_token=customer_token,
-                resolved_bnet=resolved_bnet,
-                replies=replies,
-                match_id=detail.match_id,
-                match_kind=detail.match_kind,
-            )
+        if detail.match_kind == "fight" and (show_all_heroes or analyze):
+            replies.append(_text_reply("角斗对局暂不支持全员详细或 AI锐评。"))
 
-        focus_player = self._find_focus_player(detail_root, query_full_id=query_full_id, query_bnet_id=query_bnet_id)
-        focus_detail = {
-            "heroList": detail_root.get("heroList") or (focus_player.get("heroList") if focus_player else []) or [],
-            "rankInfo": (focus_player.get("rankInfo") if focus_player else {}) or {},
-        }
+        return replies
 
-        if show_all_heroes:
-            player_details, target_id = await self._build_all_player_details(
-                detail_root,
-                detail.match_id,
-                query_full_id=query_full_id,
-                query_bnet_id=query_bnet_id,
+    def _append_analysis_replies(
+        self,
+        replies: List[Dict[str, Any]],
+        analysis_result: Dict[str, Any],
+        focus_detail: Dict[str, Any],
+        detail_root: Dict[str, Any],
+    ) -> None:
+        if analysis_result.get("json") is not None:
+            json_data = dict(analysis_result["json"])
+            json_data["generated_at"] = time.strftime("%Y-%m-%d %H:%M", time.localtime())
+            analysis_image = render_analysis_report(
+                json_data,
+                target_hero_images=build_target_hero_icons(focus_detail["heroList"], size=40),
+                map_name=map_name_for_match(detail_root),
+                map_icon_img=map_icon_image_for_match(detail_root),
+                match_result=self._match_result_text(detail_root),
+                footer_source=analysis_result.get("footer_source"),
             )
-            detail_image = render_player_hero_detail(
-                query_full_id,
-                focus_detail,
-                match_game_time_sec=detail_root.get("gameTimeSec"),
-            )
-            detail_image = decorate_rendered_image_header(detail_image, query_full_id, bnet_id=query_bnet_id, subtitle="英雄详细数据")
-            replies.append(_image_reply(detail_image))
-            waterfall = render_all_players_waterfall(player_details, match_game_time_sec=detail_root.get("gameTimeSec"))
-            waterfall = decorate_rendered_image_header(waterfall, query_full_id, bnet_id=query_bnet_id, subtitle="全员详细数据")
-            replies.append(_image_reply(waterfall))
-            if analyze:
-                analysis_result = await self._build_ai_analysis(
-                    match_data=detail_root,
-                    all_player_details=player_details,
-                    target_id=target_id,
-                )
-                if analysis_result.get("json") is not None:
-                    json_data = dict(analysis_result["json"])
-                    json_data["generated_at"] = time.strftime("%Y-%m-%d %H:%M", time.localtime())
-                    analysis_image = render_analysis_report(
-                        json_data,
-                        target_hero_images=build_target_hero_icons(focus_detail["heroList"], size=40),
-                        map_name=map_name_for_match(detail_root),
-                        map_icon_img=map_icon_image_for_match(detail_root),
-                        match_result=self._match_result_text(detail_root),
-                        footer_source=analysis_result.get("footer_source"),
-                    )
-                    replies.append(_image_reply(analysis_image))
-                else:
-                    replies.append(_text_reply(analysis_result.get("fallback_text") or "AI锐评暂不可用。"))
+            replies.append(_image_reply(analysis_image))
         else:
-            detail_image = render_player_hero_detail(
-                query_full_id,
-                focus_detail,
-                match_game_time_sec=detail_root.get("gameTimeSec"),
-            )
-            detail_image = decorate_rendered_image_header(detail_image, query_full_id, bnet_id=query_bnet_id, subtitle="英雄详细数据")
-            replies.append(_image_reply(detail_image))
-
-        return DashenMatchRepliesOutput(
-            customer_token=customer_token,
-            resolved_bnet=resolved_bnet,
-            replies=replies,
-            match_id=detail.match_id,
-            match_kind=detail.match_kind,
-        )
+            replies.append(_text_reply(analysis_result.get("fallback_text") or "AI锐评暂不可用。"))
 
     async def query_match_list_by_bnet_id(
         self,
@@ -722,41 +793,68 @@ class DashenMatchModule:
         cached = _cache_get(_PLAYER_TOKEN_CACHE, cache_key)
         if isinstance(cached, str):
             return cached
-        try:
-            search_output = await self.search_module.search(full_name, render=False)
-        except Exception:
-            return ""
-        customer_token = search_output.result.customer_token
-        if customer_token:
-            _cache_put(_PLAYER_TOKEN_CACHE, cache_key, customer_token, ttl=PLAYER_TOKEN_CACHE_TTL, max_size=PLAYER_TOKEN_CACHE_MAX)
-        return customer_token
+
+        async def _fetch() -> str:
+            try:
+                search_output = await self.search_module.search(full_name, render=False)
+                return search_output.result.customer_token
+            except Exception:
+                return ""
+
+        result = await _fetch()
+        if result:
+            _cache_put(_PLAYER_TOKEN_CACHE, cache_key, result, ttl=PLAYER_TOKEN_CACHE_TTL, max_size=PLAYER_TOKEN_CACHE_MAX)
+        return result
 
     async def _fetch_cached_player_match_detail(self, customer_token: str, match_id: str) -> Dict[str, Any]:
         cache_key = (str(customer_token or ""), str(match_id or ""))
-        cached = _cache_get(_PLAYER_DETAIL_CACHE, cache_key)
-        if isinstance(cached, dict):
-            return cached
-        payload = await self.requests.api_client.query_match_info(customer_token, match_id)
-        _cache_put(_PLAYER_DETAIL_CACHE, cache_key, payload, ttl=PLAYER_DETAIL_CACHE_TTL, max_size=PLAYER_DETAIL_CACHE_MAX)
-        return payload
+        return await self._cached_fetch(
+            cache=_PLAYER_DETAIL_CACHE,
+            key=cache_key,
+            ttl=PLAYER_DETAIL_CACHE_TTL,
+            max_size=PLAYER_DETAIL_CACHE_MAX,
+            fetcher=lambda: self.requests.api_client.query_match_info(customer_token, match_id),
+        )
 
     async def _fetch_cached_player_card(self, customer_token: str) -> Dict[str, Any]:
         cache_key = str(customer_token or "").strip()
         if not cache_key:
             return {}
-        cached = _cache_get(_PLAYER_CARD_CACHE, cache_key)
-        if isinstance(cached, dict):
+
+        async def _fetch_with_icon_preload() -> Dict[str, Any]:
+            payload = await self.requests.api_client.query_card(cache_key)
+            card_data = payload.get("data") if isinstance(payload, dict) and isinstance(payload.get("data"), dict) else {}
+            icon_url = str(card_data.get("icon") or "").strip()
+            if icon_url:
+                try:
+                    await self.requests.api_client.get_icon(icon_url)
+                except Exception:
+                    pass
+            return payload
+
+        return await self._cached_fetch(
+            cache=_PLAYER_CARD_CACHE,
+            key=cache_key,
+            ttl=PLAYER_CARD_CACHE_TTL,
+            max_size=PLAYER_CARD_CACHE_MAX,
+            fetcher=_fetch_with_icon_preload,
+        )
+
+    async def _cached_fetch(
+        self,
+        *,
+        cache: "OrderedDict",
+        key: Any,
+        ttl: int,
+        max_size: int,
+        fetcher,
+    ) -> Any:
+        cached = _cache_get(cache, key)
+        if cached is not None:
             return cached
-        payload = await self.requests.api_client.query_card(cache_key)
-        card_data = payload.get("data") if isinstance(payload, dict) and isinstance(payload.get("data"), dict) else {}
-        icon_url = str(card_data.get("icon") or "").strip()
-        if icon_url:
-            try:
-                await self.requests.api_client.get_icon(icon_url)
-            except Exception:
-                pass
-        _cache_put(_PLAYER_CARD_CACHE, cache_key, payload, ttl=PLAYER_CARD_CACHE_TTL, max_size=PLAYER_CARD_CACHE_MAX)
-        return payload
+        result = await fetcher()
+        _cache_put(cache, key, result, ttl=ttl, max_size=max_size)
+        return result
 
     async def _build_ai_analysis(
         self,
@@ -888,10 +986,11 @@ class DashenMatchModule:
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
         }
-        async with httpx.AsyncClient(timeout=300) as client:
-            response = await client.post(url, json=payload, headers=headers)
-            response.raise_for_status()
-            return response.json()
+        if self._llm_client is None:
+            self._llm_client = httpx.AsyncClient(timeout=300)
+        response = await self._llm_client.post(url, json=payload, headers=headers)
+        response.raise_for_status()
+        return response.json()
 
     def _match_result_text(self, match_data: Dict[str, Any]) -> str:
         if match_data.get("matchRet") == 1:
