@@ -90,39 +90,15 @@ class DashenSummaryModule:
                 hint='Example: {"bnet_id":"Player#12345"}',
             )
 
-        search_output = await self.search_module.search(lookup_text, render=False)
-        customer_token = search_output.result.customer_token
-        if not customer_token:
-            payload: Dict[str, Any] = search_output.result.payload
-            data = payload.get("data") if isinstance(payload, dict) else None
-            raise ModuleError(
-                error="bnet_not_found",
-                message=f"Could not resolve customerToken from bnet_id: {lookup_text}",
-                status_code=404,
-                hint=(
-                    "Check exact letter case and the number after '#'. "
-                    "Dashen search is often case-sensitive. "
-                    "If you already have customer_token, query with customer_token directly."
-                ),
-                details={
-                    "query": search_output.result.query,
-                    "upstream_code": payload.get("code") if isinstance(payload, dict) else None,
-                    "upstream_msg": payload.get("msg") if isinstance(payload, dict) else None,
-                    "has_data": isinstance(data, dict),
-                    "has_customer_token": bool(customer_token),
-                    "resolved_name": search_output.result.full_id,
-                    "resolved_bnet_id": search_output.result.bnet_id,
-                },
-            )
-
+        customer_token, search_result = await self.search_module.resolve_and_validate(lookup_text)
         resolved_query = DashenSummaryQuery(
             customer_token=customer_token,
-            bnet_id=search_output.result.bnet_id or lookup_text,
-            full_id=search_output.result.full_id or lookup_text,
-            icon_url=search_output.result.icon_url,
+            bnet_id=search_result.bnet_id or lookup_text,
+            full_id=search_result.full_id or lookup_text,
+            icon_url=search_result.icon_url,
             scope=query.scope,
         )
-        return resolved_query, search_output.result
+        return resolved_query, search_result
 
 
 dashen_summary_module = DashenSummaryModule()

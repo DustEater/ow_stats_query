@@ -216,39 +216,15 @@ class DashenCompetitiveStrengthModule:
                 hint='Example: {"bnet_id":"Player#12345"}',
             )
 
-        search_output = await self.search_module.search(query.bnet_id, render=False)
-        customer_token = search_output.result.customer_token
-        if not customer_token:
-            payload = search_output.result.payload
-            data = payload.get("data") if isinstance(payload, dict) else None
-            raise ModuleError(
-                error="bnet_not_found",
-                message=f"Could not resolve customerToken from bnet_id: {query.bnet_id}",
-                status_code=404,
-                hint=(
-                    "Check exact letter case and the number after '#'. "
-                    "Dashen search is often case-sensitive. "
-                    "If you already have customer_token, query with customer_token directly."
-                ),
-                details={
-                    "query": search_output.result.query,
-                    "upstream_code": payload.get("code") if isinstance(payload, dict) else None,
-                    "upstream_msg": payload.get("msg") if isinstance(payload, dict) else None,
-                    "has_data": isinstance(data, dict),
-                    "has_customer_token": bool(customer_token),
-                    "resolved_name": search_output.result.full_id,
-                    "resolved_bnet_id": search_output.result.bnet_id,
-                },
-            )
-
+        customer_token, search_result = await self.search_module.resolve_and_validate(query.bnet_id)
         return (
             DashenCompetitiveStrengthQuery(
                 customer_token=customer_token,
-                bnet_id=search_output.result.full_id or query.bnet_id,
+                bnet_id=search_result.full_id or query.bnet_id,
                 limit=normalize_limit(query.limit),
                 include_previous_season=bool(query.include_previous_season),
             ),
-            search_output.result,
+            search_result,
         )
 
     async def _try_fetch_avatar_bytes(

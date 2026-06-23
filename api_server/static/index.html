@@ -180,7 +180,51 @@
       display: flex;
       gap: 10px;
       flex-wrap: wrap;
+      align-items: center;
     }
+    .actions .btn.primary { min-width: 120px; }
+    .btn .spinner {
+      display: inline-block;
+      width: 12px; height: 12px;
+      border: 2px solid rgba(0,0,0,0.25);
+      border-top-color: #121212;
+      border-radius: 50%;
+      animation: spin 0.9s linear infinite;
+      vertical-align: middle;
+      margin-right: 6px;
+    }
+
+    .progress-wrap {
+      display: none;
+      flex: 1 1 100%;
+      margin-top: 10px;
+    }
+    .progress-wrap.active { display: block; }
+    .progress-bar {
+      position: relative;
+      width: 100%;
+      height: 14px;
+      background: rgba(255,255,255,0.05);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .progress-fill {
+      position: absolute;
+      top: 0; left: 0; bottom: 0;
+      width: 0%;
+      background: linear-gradient(90deg, var(--accent), var(--accent-2));
+      transition: width 0.35s ease;
+    }
+    .progress-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 6px;
+    }
+    .progress-stage { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 70%; }
 
     .status {
       margin-top: 14px;
@@ -421,6 +465,121 @@
       el.textContent = msg;
     }
 
+    function setButtonLoading(btn, loading, originalText) {
+      if (!btn) return;
+      if (loading) {
+        btn.disabled = true;
+        btn.innerHTML =
+          '<span class="spinner"></span>查询中…';
+      } else {
+        btn.disabled = false;
+        btn.textContent = originalText || btn.dataset.originalText || "查询";
+      }
+    }
+
+    function setProgress(pct, stage) {
+      const wrap = document.getElementById("progressWrap");
+      const fill = document.getElementById("progressFill");
+      const pctEl = document.getElementById("progressPct");
+      const stageEl = document.getElementById("progressStage");
+      if (pct < 0) pct = 0;
+      if (pct > 100) pct = 100;
+      if (wrap) wrap.classList.add("active");
+      if (fill) fill.style.width = pct.toFixed(0) + "%";
+      if (pctEl) pctEl.textContent = pct.toFixed(0) + "%";
+      if (stageEl && stage) stageEl.textContent = stage;
+    }
+
+    function hideProgress() {
+      const wrap = document.getElementById("progressWrap");
+      if (wrap) wrap.classList.remove("active");
+      const fill = document.getElementById("progressFill");
+      if (fill) fill.style.width = "0%";
+      const pctEl = document.getElementById("progressPct");
+      if (pctEl) pctEl.textContent = "0%";
+      const stageEl = document.getElementById("progressStage");
+      if (stageEl) stageEl.textContent = "准备查询";
+    }
+
+    // 解析 SSE 文本流，返回最后一个完整事件
+    function parseSSEChunk(buffer, incoming) {
+      // 累积文本，按 \n\n 拆分事件
+      const text = buffer + incoming;
+      const parts = text.split(/\r?\n\r?\n/);
+      const remaining = parts.pop() || ""; // 最后一段通常不完整
+      const events = [];
+      for (const raw of parts) {
+        if (!raw.trim()) continue;
+        let eventName = "message";
+        const dataLines = [];
+        for (const line of raw.split(/\r?\n/)) {
+          if (!line) continue;
+          if (line.startsWith("event:")) eventName = line.slice(6).trim();
+          else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+        }
+        const dataRaw = dataLines.join("\n");
+        if (!dataRaw) continue;
+        try { events.push({ event: eventName, data: JSON.parse(dataRaw) }); }
+        catch (_) { events.push({ event: eventName, data: { text: dataRaw } }); }
+      }
+      return { remaining, events };
+    }
+
+    async function _fallbackToGet(endpoint, qs) {
+      const url = endpoint + (qs ? "?" + qs : "");
+      try {
+        setProgress(30, "回退到传统查询…");
+        const resp = await fetch(url, { cache: "no-store" });
+        let data;
+        try { data = await resp.json(); }
+        catch (_) { data = { success: false, error: "响应不是 JSON 格式", status_code: resp.status }; }
+
+        if (data.success) {
+          setDataCache(currentSection, qs, data);
+          renderResult(data, s);
+          setProgress(100, "完成");
+          setStatus("查询完成", "ok");
+          const fieldVals = {};
+          for (const [k, el] of Object.entries(values)) fieldVals[k] = (el.value || "").trim();
+          setSectionCache(currentSection, {
+            html: resultEl.innerHTML,
+            statusText: "查询完成",
+            statusClass: "ok",
+            fields: fieldVals,
+          });
+        } else {
+          const msg = data.error || (data.detail ? data.detail : '未知错误');
+          const statusCode = data.status_code || resp.status;
+          setStatus(`失败（${statusCode}）：${msg}`, "err");
+          const errBox = document.createElement("div");
+          errBox.className = "text";
+          errBox.style.borderColor = "#5a2a2a";
+          errBox.style.color = "#ff8a8a";
+          errBox.style.whiteSpace = "pre-wrap";
+          errBox.textContent = `请求失败 (HTTP ${statusCode})\n\n${msg}`;
+          resultEl.appendChild(errBox);
+          const fieldVals = {};
+          for (const [k, el] of Object.entries(values)) fieldVals[k] = (el.value || "").trim();
+          setSectionCache(currentSection, {
+            html: resultEl.innerHTML,
+            statusText: `失败（${statusCode}）：${msg}`,
+            statusClass: "err",
+            fields: fieldVals,
+          });
+        }
+      } catch (e) {
+        setStatus(`网络错误：${e.message}`, "err");
+        const fieldVals = {};
+        for (const [k, el] of Object.entries(values)) fieldVals[k] = (el.value || "").trim();
+        setSectionCache(currentSection, {
+          html: resultEl.innerHTML,
+          statusText: `网络错误：${e.message}`,
+          statusClass: "err",
+          fields: fieldVals,
+        });
+      }
+    }
+
     // ==================================================
     // Nav & sections
     // ==================================================
@@ -453,39 +612,7 @@
         title: "🤖 对局锐评 (含 AI)",
         fields: [
           { key: "battletag", label: "BattleTag（留空用绑定账号）", type: "text" },
-          {
-            key: "analysis_mode",
-            label: "分析范围",
-            type: "select",
-            options: [
-              { v: "single", label: "单场锐评（按序号分析）" },
-              { v: "multi", label: "多场复盘（分析最近 N 场）" },
-            ],
-            default: "single",
-          },
-          { key: "index", label: "序号 (单场锐评时用，从 1 开始)", type: "number", default: 1, min: 1 },
-          {
-            key: "limit",
-            label: "最近 N 场 (多场复盘时用)",
-            type: "select",
-            options: [
-              { v: "10", label: "10 场" },
-              { v: "20", label: "20 场" },
-              { v: "30", label: "30 场" },
-              { v: "50", label: "50 场" },
-            ],
-            default: "20",
-          },
-          {
-            key: "use_ai",
-            label: "启用 AI 评价",
-            type: "select",
-            options: [
-              { v: "true", label: "是" },
-              { v: "false", label: "否" },
-            ],
-            default: "true",
-          },
+          { key: "index", label: "序号 (从 1 开始)", type: "number", default: 1, min: 1 },
         ],
         endpoint: "/api/analyze",
         btnText: "开始分析",
@@ -658,7 +785,7 @@
       ["profile", "📊 资料"],
       ["matches", "📋 战绩"],
       ["match_detail", "🎯 对局详情"],
-      ["analyze", "🤖 锐评/复盘"],
+      ["analyze", "🤖 锐评"],
       ["rank", "🏆 段位"],
       ["quick_strength", "⚡ 快速强度"],
       ["comp_strength", "💪 竞技强度"],
@@ -870,8 +997,21 @@
       const btn = document.createElement("button");
       btn.className = "btn primary";
       btn.textContent = s.btnText;
-      btn.onclick = () => runQuery(s, values);
+      btn.dataset.originalText = s.btnText;
+      btn.id = "queryBtn";
+      btn.onclick = () => runQuery(s, values, btn);
       actions.appendChild(btn);
+
+      const progressWrap = document.createElement("div");
+      progressWrap.className = "progress-wrap";
+      progressWrap.id = "progressWrap";
+      progressWrap.innerHTML =
+        '<div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>' +
+        '<div class="progress-meta">' +
+        '<span class="progress-stage" id="progressStage">准备查询</span>' +
+        '<span class="progress-pct" id="progressPct">0%</span>' +
+        '</div>';
+      actions.appendChild(progressWrap);
 
       // 如果已有缓存结果 → 直接恢复（图片/文本 + 状态栏）；否则清空
       const resultEl = document.getElementById("result");
@@ -887,49 +1027,29 @@
       }
     }
 
-    async function runQuery(s, values) {
+    async function runQuery(s, values, btn) {
       const params = new URLSearchParams();
       if (s.needToken !== false) {
         await ensureToken();
         if (userToken) params.append("token", userToken);
       }
-      // 判断是否是锐评/复盘的动态分支
       let endpoint = s.endpoint;
-      let modeValue = null;
       for (const [k, el] of Object.entries(values)) {
         const v = (el.value || "").trim();
-        if (k === "analysis_mode") {
-          modeValue = v;
-        }
         if (v) params.append(k, v);
       }
-      // 动态分支：根据 analysis_mode 选择不同 API 端点
-      if (currentSection === "analyze" && modeValue) {
-        if (modeValue === "single") {
-          endpoint = "/api/analyze";
-          // 单场模式：移除多场相关字段
-          params.delete("limit");
-          params.delete("use_ai");
-          params.delete("analysis_mode");
-        } else if (modeValue === "multi") {
-          endpoint = "/api/review";
-          // 多场模式：移除单场相关字段
-          params.delete("index");
-          params.delete("analysis_mode");
-        }
-      }
       const qs = params.toString();
+      const sortedQs = qs;
       const url = endpoint + (qs ? "?" + qs : "");
       const resultEl = document.getElementById("result");
+      const originalText = (btn && btn.dataset.originalText) || s.btnText;
 
       // ---------- 1. 前端请求级缓存命中 → 直接用缓存结果
-      const sortedQs = qs; // 已按参数顺序生成，无需额外排序
       const cachedData = getDataCache(currentSection, sortedQs);
       if (cachedData && cachedData.success) {
         setStatus("缓存命中（前端缓存）", "ok");
         resultEl.innerHTML = "";
         renderResult(cachedData, s);
-        // UI 缓存也更新
         const fieldVals = {};
         for (const [k, el] of Object.entries(values)) fieldVals[k] = (el.value || "").trim();
         setSectionCache(currentSection, {
@@ -941,50 +1061,81 @@
         return;
       }
 
-      // ---------- 2. 未命中 → 请求服务器
+      // ---------- 2. 未命中 → 使用传统 GET 请求 + 前端模拟进度
       setStatus("查询中…");
       resultEl.innerHTML = "";
+      setButtonLoading(btn, true, originalText);
+      setProgress(2, "准备查询…");
+
+      const stages = [
+        { pct: 5, text: "准备查询…" },
+        { pct: 15, text: "解析 BattleTag…" },
+        { pct: 35, text: "查询玩家资料…" },
+        { pct: 55, text: "查询战绩列表…" },
+        { pct: 75, text: "渲染图片…" },
+        { pct: 90, text: "生成响应…" },
+      ];
+      let stageIdx = 0;
+      const progressTimer = setInterval(() => {
+        if (stageIdx < stages.length) {
+          const stage = stages[stageIdx];
+          setProgress(stage.pct, stage.text);
+          stageIdx++;
+        } else if (stageIdx === stages.length) {
+          setProgress(95, "正在处理，请稍候…");
+          stageIdx++;
+        } else {
+          setProgress(Math.min(98, parseInt(document.getElementById("progressPct").textContent) + 1), "正在处理，请稍候…");
+        }
+      }, 800);
+
       try {
         const resp = await fetch(url, { cache: "no-store" });
         let data;
         try { data = await resp.json(); }
         catch (_) { data = { success: false, error: "响应不是 JSON 格式", status_code: resp.status }; }
 
-        if (!data.success) {
+        clearInterval(progressTimer);
+
+        if (data.success) {
+          setProgress(100, "完成");
+          setStatus("查询完成", "ok");
+          renderResult(data, s);
+          setDataCache(currentSection, sortedQs, data);
+          const fieldVals = {};
+          for (const [k, el] of Object.entries(values)) fieldVals[k] = (el.value || "").trim();
+          setSectionCache(currentSection, {
+            html: resultEl.innerHTML,
+            statusText: "查询完成",
+            statusClass: "ok",
+            fields: fieldVals,
+          });
+          setTimeout(() => hideProgress(), 600);
+        } else {
+          setProgress(0, "查询失败");
           const msg = data.error || (data.detail ? data.detail : '未知错误');
-          setStatus(`失败（${data.status_code || resp.status}）：${msg}`, "err");
+          const statusCode = data.status_code || resp.status;
+          setStatus(`失败（${statusCode}）：${msg}`, "err");
           const errBox = document.createElement("div");
           errBox.className = "text";
           errBox.style.borderColor = "#5a2a2a";
           errBox.style.color = "#ff8a8a";
           errBox.style.whiteSpace = "pre-wrap";
-          errBox.textContent = `请求失败 (HTTP ${data.status_code || resp.status})\n\n${msg}`;
+          errBox.textContent = `请求失败 (HTTP ${statusCode})\n\n${msg}`;
           resultEl.appendChild(errBox);
-          // 错误不写入请求级缓存，但仍然更新 UI 缓存
           const fieldVals = {};
           for (const [k, el] of Object.entries(values)) fieldVals[k] = (el.value || "").trim();
           setSectionCache(currentSection, {
             html: resultEl.innerHTML,
-            statusText: `失败（${data.status_code || resp.status}）：${msg}`,
+            statusText: `失败（${statusCode}）：${msg}`,
             statusClass: "err",
             fields: fieldVals,
           });
-          return;
+          setTimeout(() => hideProgress(), 800);
         }
-        setStatus("查询完成", "ok");
-        renderResult(data, s);
-
-        // 写入请求级缓存 + UI 缓存
-        setDataCache(currentSection, sortedQs, data);
-        const fieldVals = {};
-        for (const [k, el] of Object.entries(values)) fieldVals[k] = (el.value || "").trim();
-        setSectionCache(currentSection, {
-          html: resultEl.innerHTML,
-          statusText: "查询完成",
-          statusClass: "ok",
-          fields: fieldVals,
-        });
       } catch (e) {
+        clearInterval(progressTimer);
+        setProgress(0, "查询失败");
         setStatus(`网络错误：${e.message}`, "err");
         const fieldVals = {};
         for (const [k, el] of Object.entries(values)) fieldVals[k] = (el.value || "").trim();
@@ -994,6 +1145,9 @@
           statusClass: "err",
           fields: fieldVals,
         });
+        setTimeout(() => hideProgress(), 800);
+      } finally {
+        setButtonLoading(btn, false, originalText);
       }
     }
 

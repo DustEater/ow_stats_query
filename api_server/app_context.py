@@ -27,7 +27,6 @@ class AppState:
     identity_search: Any = None
     hero_perk: Any = None
     hero_wiki: Any = None
-    review: Any = None
     match_detail_recorder: Any = None
     llm_client: Any = None
     bindings_manager: Any = None
@@ -146,16 +145,6 @@ async def initialize_modules(cfg: Dict[str, Any]) -> AppState:
         from overstats.src.modules.dashen_summary.service import DashenSummaryModule
 
         state.summary = DashenSummaryModule(search_module=state.bnet_search)
-
-        try:
-            from overstats.src.modules.dashen_review.service import DashenReviewModule
-
-            state.review = DashenReviewModule(
-                api_client=state.api_client,
-                search_module=state.bnet_search,
-            )
-        except Exception as e:
-            logger.warning(f"复盘模块加载失败: {e}")
 
         try:
             from overstats.src.modules.dashen_sameplay.service import DashenSameplayModule

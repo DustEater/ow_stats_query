@@ -435,5 +435,7 @@ app.include_router(hero_router)
 app.include_router(shop_router)
 app.include_router(patch_router)
 app.include_router(search_router)
+from .routers.stream import router as stream_router  # noqa: E402
+app.include_router(stream_router)
 
 __all__ = ["app"]
