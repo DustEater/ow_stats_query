@@ -812,6 +812,8 @@
     ]);
 
     let currentSection = "profile";
+    let activeRequests = {};
+    let activeProgressTimers = {};
 
     // ==================================================
     // Section-level result cache (保留每个选项的最后结果，
@@ -895,6 +897,20 @@
       persistSectionCache();
     }
 
+    function stopProgressUI() {
+    }
+
+    function abortActiveQuery(section) {
+      if (activeRequests[section]) {
+        activeRequests[section].controller.abort();
+        delete activeRequests[section];
+      }
+      if (activeProgressTimers[section]) {
+        clearInterval(activeProgressTimers[section]);
+        delete activeProgressTimers[section];
+      }
+    }
+
     // ---------- 新的请求级缓存 ----------
     function buildDataCacheKey(sectionKey, qs) {
       // sectionKey + 排序后的 query
@@ -931,8 +947,8 @@
         el.textContent = label + (enabled ? "" : " (开发中)");
         if (enabled) {
           el.onclick = () => {
+            stopProgressUI();
             currentSection = key;
-            // 同步选项到 URL hash，刷新后仍停留在同一选项
             try { history.replaceState(null, "", "#" + key); } catch (_) {}
             renderNav();
             renderSection();
@@ -1006,12 +1022,40 @@
       progressWrap.className = "progress-wrap";
       progressWrap.id = "progressWrap";
       progressWrap.innerHTML =
-        '<div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>' +
+        '<div class="progress-bar"><div class="progress-fill" id="progressFill" style="width:0%"></div></div>' +
         '<div class="progress-meta">' +
         '<span class="progress-stage" id="progressStage">准备查询</span>' +
         '<span class="progress-pct" id="progressPct">0%</span>' +
         '</div>';
       actions.appendChild(progressWrap);
+      hideProgress();
+
+      if (activeRequests[currentSection]) {
+        const stages = [
+          { pct: 5, text: "准备查询…" },
+          { pct: 15, text: "解析 BattleTag…" },
+          { pct: 35, text: "查询玩家资料…" },
+          { pct: 55, text: "查询战绩列表…" },
+          { pct: 75, text: "渲染图片…" },
+          { pct: 90, text: "生成响应…" },
+        ];
+        const req = activeRequests[currentSection];
+        let pct = 2;
+        let stageText = "查询中…";
+        if (req.stageIdx < stages.length) {
+          pct = stages[req.stageIdx].pct;
+          stageText = stages[req.stageIdx].text;
+        } else if (req.stageIdx === stages.length) {
+          pct = 95;
+          stageText = "正在处理，请稍候…";
+        } else {
+          pct = 98;
+          stageText = "正在处理，请稍候…";
+        }
+        setProgress(pct, stageText);
+        setButtonLoading(btn, true, s.btnText);
+        setStatus("查询中…");
+      }
 
       // 如果已有缓存结果 → 直接恢复（图片/文本 + 状态栏）；否则清空
       const resultEl = document.getElementById("result");
@@ -1043,6 +1087,7 @@
       const url = endpoint + (qs ? "?" + qs : "");
       const resultEl = document.getElementById("result");
       const originalText = (btn && btn.dataset.originalText) || s.btnText;
+      const requestSection = currentSection;
 
       // ---------- 1. 前端请求级缓存命中 → 直接用缓存结果
       const cachedData = getDataCache(currentSection, sortedQs);
@@ -1062,6 +1107,13 @@
       }
 
       // ---------- 2. 未命中 → 使用传统 GET 请求 + 前端模拟进度
+      abortActiveQuery(currentSection);
+      const controller = new AbortController();
+      activeRequests[currentSection] = {
+        controller: controller,
+        stageIdx: 0
+      };
+
       setStatus("查询中…");
       resultEl.innerHTML = "";
       setButtonLoading(btn, true, originalText);
@@ -1075,84 +1127,128 @@
         { pct: 75, text: "渲染图片…" },
         { pct: 90, text: "生成响应…" },
       ];
-      let stageIdx = 0;
-      const progressTimer = setInterval(() => {
-        if (stageIdx < stages.length) {
-          const stage = stages[stageIdx];
-          setProgress(stage.pct, stage.text);
-          stageIdx++;
-        } else if (stageIdx === stages.length) {
-          setProgress(95, "正在处理，请稍候…");
-          stageIdx++;
+      activeProgressTimers[currentSection] = setInterval(() => {
+        if (!activeRequests[currentSection]) return;
+        const req = activeRequests[currentSection];
+        if (req.stageIdx < stages.length) {
+          const stage = stages[req.stageIdx];
+          if (currentSection === requestSection) {
+            setProgress(stage.pct, stage.text);
+          }
+          req.stageIdx++;
+        } else if (req.stageIdx === stages.length) {
+          if (currentSection === requestSection) {
+            setProgress(95, "正在处理，请稍候…");
+          }
+          req.stageIdx++;
         } else {
-          setProgress(Math.min(98, parseInt(document.getElementById("progressPct").textContent) + 1), "正在处理，请稍候…");
+          if (currentSection === requestSection) {
+            setProgress(Math.min(98, parseInt(document.getElementById("progressPct").textContent) + 1), "正在处理，请稍候…");
+          }
         }
       }, 800);
 
       try {
-        const resp = await fetch(url, { cache: "no-store" });
+        const resp = await fetch(url, { cache: "no-store", signal: controller.signal });
         let data;
         try { data = await resp.json(); }
         catch (_) { data = { success: false, error: "响应不是 JSON 格式", status_code: resp.status }; }
 
-        clearInterval(progressTimer);
+        if (activeProgressTimers[requestSection]) {
+          clearInterval(activeProgressTimers[requestSection]);
+          delete activeProgressTimers[requestSection];
+        }
+
+        const fieldVals = {};
+        for (const [k, el] of Object.entries(values)) fieldVals[k] = (el.value || "").trim();
 
         if (data.success) {
-          setProgress(100, "完成");
-          setStatus("查询完成", "ok");
-          renderResult(data, s);
-          setDataCache(currentSection, sortedQs, data);
-          const fieldVals = {};
-          for (const [k, el] of Object.entries(values)) fieldVals[k] = (el.value || "").trim();
-          setSectionCache(currentSection, {
-            html: resultEl.innerHTML,
+          setDataCache(requestSection, sortedQs, data);
+          const tempEl = document.createElement("div");
+          renderResult(data, s, tempEl);
+          if (currentSection === requestSection) {
+            setProgress(100, "完成");
+            setStatus("查询完成", "ok");
+            renderResult(data, s);
+            setTimeout(() => hideProgress(), 600);
+          }
+          setSectionCache(requestSection, {
+            html: tempEl.innerHTML,
             statusText: "查询完成",
             statusClass: "ok",
             fields: fieldVals,
           });
-          setTimeout(() => hideProgress(), 600);
         } else {
-          setProgress(0, "查询失败");
           const msg = data.error || (data.detail ? data.detail : '未知错误');
           const statusCode = data.status_code || resp.status;
-          setStatus(`失败（${statusCode}）：${msg}`, "err");
           const errBox = document.createElement("div");
           errBox.className = "text";
           errBox.style.borderColor = "#5a2a2a";
           errBox.style.color = "#ff8a8a";
           errBox.style.whiteSpace = "pre-wrap";
           errBox.textContent = `请求失败 (HTTP ${statusCode})\n\n${msg}`;
-          resultEl.appendChild(errBox);
-          const fieldVals = {};
-          for (const [k, el] of Object.entries(values)) fieldVals[k] = (el.value || "").trim();
-          setSectionCache(currentSection, {
-            html: resultEl.innerHTML,
+          if (currentSection === requestSection) {
+            setProgress(0, "查询失败");
+            setStatus(`失败（${statusCode}）：${msg}`, "err");
+            resultEl.appendChild(errBox.cloneNode(true));
+            setTimeout(() => hideProgress(), 800);
+          }
+          setSectionCache(requestSection, {
+            html: errBox.outerHTML,
             statusText: `失败（${statusCode}）：${msg}`,
             statusClass: "err",
             fields: fieldVals,
           });
-          setTimeout(() => hideProgress(), 800);
         }
       } catch (e) {
-        clearInterval(progressTimer);
-        setProgress(0, "查询失败");
-        setStatus(`网络错误：${e.message}`, "err");
+        if (e.name === "AbortError") {
+          if (activeProgressTimers[requestSection]) {
+            clearInterval(activeProgressTimers[requestSection]);
+            delete activeProgressTimers[requestSection];
+          }
+          hideProgress();
+          return;
+        }
+        if (activeProgressTimers[requestSection]) {
+          clearInterval(activeProgressTimers[requestSection]);
+          delete activeProgressTimers[requestSection];
+        }
         const fieldVals = {};
         for (const [k, el] of Object.entries(values)) fieldVals[k] = (el.value || "").trim();
-        setSectionCache(currentSection, {
-          html: resultEl.innerHTML,
+        const errBox = document.createElement("div");
+        errBox.className = "text";
+        errBox.style.borderColor = "#5a2a2a";
+        errBox.style.color = "#ff8a8a";
+        errBox.style.whiteSpace = "pre-wrap";
+        errBox.textContent = `网络错误：${e.message}`;
+        if (currentSection === requestSection) {
+          setProgress(0, "查询失败");
+          setStatus(`网络错误：${e.message}`, "err");
+          resultEl.appendChild(errBox.cloneNode(true));
+          setTimeout(() => hideProgress(), 800);
+        }
+        setSectionCache(requestSection, {
+          html: errBox.outerHTML,
           statusText: `网络错误：${e.message}`,
           statusClass: "err",
           fields: fieldVals,
         });
-        setTimeout(() => hideProgress(), 800);
       } finally {
-        setButtonLoading(btn, false, originalText);
+        if (activeRequests[requestSection]) {
+          delete activeRequests[requestSection];
+        }
+        if (activeProgressTimers[requestSection]) {
+          clearInterval(activeProgressTimers[requestSection]);
+          delete activeProgressTimers[requestSection];
+        }
+        if (currentSection === requestSection) {
+          setButtonLoading(btn, false, originalText);
+        }
       }
     }
 
-    function renderResult(data, section) {
-      const el = document.getElementById("result");
+    function renderResult(data, section, el) {
+      el = el || document.getElementById("result");
       el.innerHTML = "";
       const payload = data.data || {};
 
@@ -1216,6 +1312,7 @@
     window.addEventListener("hashchange", () => {
       const k = (location.hash || "").replace(/^#/, "").trim();
       if (k && ENABLED_SECTIONS.has(k) && SECTIONS[k] && k !== currentSection) {
+        stopProgressUI();
         currentSection = k;
         renderNav();
         renderSection();
