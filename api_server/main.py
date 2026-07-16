@@ -437,5 +437,7 @@ app.include_router(patch_router)
 app.include_router(search_router)
 from .routers.stream import router as stream_router  # noqa: E402
 app.include_router(stream_router)
+from .routers.task import router as task_router  # noqa: E402
+app.include_router(task_router)
 
 __all__ = ["app"]

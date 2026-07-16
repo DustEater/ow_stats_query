@@ -13,15 +13,15 @@ dashen_accounts:
 dashen_global:
   dashen_dts: 2026
   dashen_server: 1
-  max_concurrent_requests: 2
-  account_failure_cooldown_seconds: 60
+  max_concurrent_requests: 1
+  account_failure_cooldown_seconds: 30
 
 # ---------- 网络 ----------
 network:
   netease_proxy: ""
   patch_notes_use_international_proxy: false
   patch_notes_international_proxy: ""
-  http_timeout_seconds: 60
+  http_timeout_seconds: 30
 
 # ---------- AI 分析（通过环境变量注入）----------
 analysis:
