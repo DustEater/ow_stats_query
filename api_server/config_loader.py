@@ -59,7 +59,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> Dict[str, Any]:
     server = raw["server"]
     server["host"] = _env_override(server.get("host", "127.0.0.1"), "OW_SERVER_HOST")
     server["port"] = _env_override(int(server.get("port", 8080)), "OW_SERVER_PORT")
-    server["api_key"] = _env_override(server.get("api_key", ""), "OW_SERVER_API_KEY")
+    server["api_key"] = _env_override(str(server.get("api_key") or ""), "OW_SERVER_API_KEY")
     cors_env = os.getenv("OW_SERVER_CORS_ORIGINS")
     if cors_env:
         server["cors_origins"] = _parse_cors_env(cors_env)

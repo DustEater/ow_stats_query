@@ -32,7 +32,7 @@ analysis:
   api_key: ""
   base_url: "https://api.openai.com/v1"
   model: "gpt-4o-mini"
-  custom_persona_prompt: ""
+  custom_persona_prompt: "请扮演科比·布莱恩特，用他偏执而热血的黑曼巴精神和标志性口吻点评这局守望对局。如果打得好，给予热血的曼巴赞赏；如果表现极差，请毫不留情、最犀利地用毒舌吐槽鞭策他。用简体中文输出。"
 
 # ---------- 输出偏好 ----------
 output:
@@ -67,4 +67,3 @@ bindings_file: "/app/api_server/data/bindings.json"
 server:
   host: "0.0.0.0"
   port: 8080
-  api_key: ""
