@@ -1,0 +1,53 @@
+# Git
+.git
+.gitignore
+.gitattributes
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+*.egg
+.venv/
+.venv_*/
+venv/
+env/
+
+# Runtime data
+data/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+
+# Config (sensitive - don't exclude config.yaml, it's a skeleton without secrets)
+api_server/bindings.json
+
+# Deploy / scripts
+deploy/
+*.sh
+*.pid
+
+# Logs
+*.log
+
+# Docker
+Dockerfile
+.dockerignore
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Test
+tests/
+test_*
