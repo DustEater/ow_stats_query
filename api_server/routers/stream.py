@@ -217,7 +217,7 @@ async def _query_analyze(
     result = await state.match.query_match_detail_replies(
         query=query,
         index=index - 1,
-        show_all_heroes=False,
+        show_all_heroes=True,
         analyze=state.llm_client is not None and state.llm_client.enabled,
     )
     await send(_sse_progress(70.0, "生成 AI 锐评"))

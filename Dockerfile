@@ -43,6 +43,9 @@ RUN mkdir -p /app/data/ow_api/overstats/db \
     /app/data/ow_api/overstats/patch_notes \
     /app/api_server/data
 
+# Docker 环境默认的 bindings.json 路径
+ENV OW_BINDINGS_FILE="/app/api_server/data/bindings.json"
+
 # 微信云托管默认监听 8080
 EXPOSE 8080
 
@@ -55,7 +58,7 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
 CMD ["python3", "-m", "uvicorn", "api_server.main:app", \
     "--host", "0.0.0.0", \
     "--port", "8080", \
-    "--workers", "2", \
+    "--workers", "1", \
     "--loop", "uvloop", \
     "--timeout-keep-alive", "30", \
     "--proxy-headers", \

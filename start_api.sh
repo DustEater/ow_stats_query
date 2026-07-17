@@ -24,7 +24,9 @@ echo "[1/4] Python 版本: $PY_VER"
 # --- 2. 创建虚拟环境（如果不存在）---
 if [ ! -d ".venv" ]; then
     echo "[2/4] 创建虚拟环境..."
-    python3 -m venv .venv
+    rm -rf .venv
+    python3 -m venv --without-pip .venv
+    echo "      ✓ 虚拟环境创建成功"
 else
     echo "[2/4] 发现现有虚拟环境"
 fi
@@ -36,8 +38,14 @@ source .venv/bin/activate
 # 使用国内镜像源（清华 TUNA），避免网络超时
 PIP_INDEX_URL="${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}"
 echo "[3/4] 检查并安装依赖 (镜像源: $PIP_INDEX_URL)..."
-pip install --quiet --upgrade pip --index-url "$PIP_INDEX_URL" --trusted-host pypi.tuna.tsinghua.edu.cn
-pip install --quiet -r requirements_for_api.txt --index-url "$PIP_INDEX_URL" --trusted-host pypi.tuna.tsinghua.edu.cn
+
+# 使用虚拟环境的 Python 来安装 pip 和依赖
+if [ ! -f ".venv/bin/pip" ]; then
+    echo "      ⚠️ 虚拟环境中无 pip，安装中..."
+    .venv/bin/python3 -m pip install --quiet --upgrade pip --index-url "$PIP_INDEX_URL" --trusted-host pypi.tuna.tsinghua.edu.cn
+fi
+
+.venv/bin/python3 -m pip install --quiet -r requirements_for_api.txt --index-url "$PIP_INDEX_URL" --trusted-host pypi.tuna.tsinghua.edu.cn
 
 # --- 4. 设置环境变量 ---
 if [ -f ".env" ]; then

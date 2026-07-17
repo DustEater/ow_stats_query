@@ -5,64 +5,42 @@ import json
 import logging
 import time
 import uuid
-from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
 from ..app_context import AppState
-from .utils import get_app_state, require_account_ready, resolve_target, ResolvedTarget
-from .stream import (
-    _ENDPOINT_DISPATCH,
-    _ENDPOINTS_NEED_ACCOUNT,
-    _STAGE_PCT,
-    _sse_progress,
-    _sse_done,
-    _sse_error,
+from ..db.task_db import (
+    cleanup_expired_tasks,
+    create_task as db_create_task,
+    delete_task as db_delete_task,
+    get_task as db_get_task,
+    init_task_db,
+    list_tasks as db_list_tasks,
+    update_task_done,
+    update_task_error,
+    update_task_progress,
+    update_task_started,
 )
+from .utils import resolve_target, ResolvedTarget
+from .stream import _ENDPOINT_DISPATCH, _ENDPOINTS_NEED_ACCOUNT, _STAGE_PCT
 
 logger = logging.getLogger("ow_api_server.task")
 router = APIRouter(prefix="/api/task", tags=["task"])
 
-
-@dataclass
-class TaskState:
-    task_id: str
-    status: str = "pending"
-    progress_pct: float = 0.0
-    stage: str = ""
-    result: Optional[Dict[str, Any]] = None
-    error: Optional[str] = None
-    error_code: int = 0
-    created_at: float = field(default_factory=lambda: time.time())
-    started_at: Optional[float] = None
-    completed_at: Optional[float] = None
-
-
-_TASKS: Dict[str, TaskState] = {}
 _TASK_TTL_SECONDS = 300
 
-
-def _cleanup_expired_tasks():
-    now = time.time()
-    expired = [tid for tid, task in _TASKS.items() if now - task.created_at > _TASK_TTL_SECONDS]
-    for tid in expired:
-        del _TASKS[tid]
-        logger.info("Task %s expired and cleaned up", tid)
+init_task_db()
 
 
 async def _update_progress(task_id: str, stage: str):
-    if task_id not in _TASKS:
-        return
     pct = _STAGE_PCT.get(stage, 50.0)
-    _TASKS[task_id].progress_pct = pct
-    _TASKS[task_id].stage = stage
-    _TASKS[task_id].status = "running"
+    update_task_progress(task_id, stage, pct)
 
 
 async def _run_task(task_id: str, endpoint: str, params: Dict[str, Any], state: AppState):
     try:
-        _TASKS[task_id].started_at = time.time()
+        update_task_started(task_id)
         await _update_progress(task_id, "启动查询")
 
         handler = _ENDPOINT_DISPATCH.get(endpoint)
@@ -79,10 +57,7 @@ async def _run_task(task_id: str, endpoint: str, params: Dict[str, Any], state: 
                     data_end = payload.rfind("}") + 1
                     if data_start >= 0 and data_end > data_start:
                         data = json.loads(payload[data_start:data_end])
-                        if task_id in _TASKS:
-                            _TASKS[task_id].progress_pct = data.get("pct", 50.0)
-                            _TASKS[task_id].stage = data.get("stage", "")
-                            _TASKS[task_id].status = "running"
+                        update_task_progress(task_id, data.get("stage", ""), data.get("pct", 50.0))
             except Exception:
                 pass
 
@@ -144,38 +119,24 @@ async def _run_task(task_id: str, endpoint: str, params: Dict[str, Any], state: 
             )
 
         result = await handler(params, state, resolved, _send)
-
-        if task_id in _TASKS:
-            _TASKS[task_id].progress_pct = 100.0
-            _TASKS[task_id].stage = "完成"
-            _TASKS[task_id].status = "done"
-            _TASKS[task_id].result = result
-            _TASKS[task_id].completed_at = time.time()
+        update_task_done(task_id, result)
         logger.info("Task %s completed successfully", task_id)
 
     except HTTPException as exc:
-        if task_id in _TASKS:
-            _TASKS[task_id].status = "error"
-            _TASKS[task_id].error = str(exc.detail)
-            _TASKS[task_id].error_code = exc.status_code
-            _TASKS[task_id].completed_at = time.time()
+        update_task_error(task_id, str(exc.detail), exc.status_code)
         logger.error("Task %s failed with HTTP error: %s", task_id, exc.detail)
 
     except Exception as exc:
-        if task_id in _TASKS:
-            _TASKS[task_id].status = "error"
-            _TASKS[task_id].error = f"查询失败：{exc}"
-            _TASKS[task_id].error_code = 500
-            _TASKS[task_id].completed_at = time.time()
+        update_task_error(task_id, f"查询失败：{exc}", 500)
         logger.exception("Task %s failed with exception", task_id)
 
     finally:
-        _cleanup_expired_tasks()
+        cleanup_expired_tasks(_TASK_TTL_SECONDS)
 
 
 @router.post("/create")
 async def create_task(request: Request, body: Dict[str, Any] = Body(...)):
-    _cleanup_expired_tasks()
+    cleanup_expired_tasks(_TASK_TTL_SECONDS)
 
     endpoint = str(body.get("endpoint") or "").strip()
     params_raw = body.get("params") or {}
@@ -199,7 +160,7 @@ async def create_task(request: Request, body: Dict[str, Any] = Body(...)):
         raise HTTPException(status_code=503, detail="应用尚未初始化完成")
 
     task_id = str(uuid.uuid4())[:8]
-    _TASKS[task_id] = TaskState(task_id=task_id)
+    db_create_task(task_id, endpoint, params)
 
     asyncio.create_task(_run_task(task_id, endpoint, params, state))
 
@@ -215,49 +176,50 @@ async def create_task(request: Request, body: Dict[str, Any] = Body(...)):
 
 @router.get("/{task_id}")
 async def get_task(task_id: str):
-    _cleanup_expired_tasks()
+    cleanup_expired_tasks(_TASK_TTL_SECONDS)
 
-    task = _TASKS.get(task_id)
+    task = db_get_task(task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="任务不存在或已过期")
 
     response = {
         "success": True,
         "data": {
-            "task_id": task.task_id,
-            "status": task.status,
-            "progress_pct": round(task.progress_pct, 1),
-            "stage": task.stage,
+            "task_id": task["task_id"],
+            "status": task["status"],
+            "progress_pct": round(task["progress_pct"], 1),
+            "stage": task["stage"],
         },
     }
 
-    if task.status == "done":
-        response["data"]["result"] = task.result
-        response["data"]["completed_at"] = task.completed_at
-    elif task.status == "error":
+    if task["status"] == "done":
+        response["data"]["result"] = task["result"]
+        response["data"]["completed_at"] = task["completed_at"]
+    elif task["status"] == "error":
         response["success"] = False
-        response["data"]["error"] = task.error
-        response["data"]["error_code"] = task.error_code
+        response["data"]["error"] = task["error"]
+        response["data"]["error_code"] = task["error_code"]
 
     return response
 
 
 @router.get("/list")
 async def list_tasks():
-    _cleanup_expired_tasks()
+    cleanup_expired_tasks(_TASK_TTL_SECONDS)
+    tasks = db_list_tasks()
     return {
         "success": True,
         "data": {
-            "count": len(_TASKS),
+            "count": len(tasks),
             "tasks": [
                 {
-                    "task_id": t.task_id,
-                    "status": t.status,
-                    "progress_pct": round(t.progress_pct, 1),
-                    "stage": t.stage,
-                    "created_at": t.created_at,
+                    "task_id": t["task_id"],
+                    "status": t["status"],
+                    "progress_pct": round(t["progress_pct"], 1),
+                    "stage": t["stage"],
+                    "created_at": t["created_at"],
                 }
-                for t in _TASKS.values()
+                for t in tasks
             ],
         },
     }
@@ -265,7 +227,6 @@ async def list_tasks():
 
 @router.delete("/{task_id}")
 async def delete_task(task_id: str):
-    if task_id in _TASKS:
-        del _TASKS[task_id]
+    if db_delete_task(task_id):
         return {"success": True, "message": "任务已删除"}
     raise HTTPException(status_code=404, detail="任务不存在")

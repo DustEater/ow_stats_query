@@ -165,7 +165,7 @@ async def analyze_match(
         result = await state.match.query_match_detail_replies(
             query=query,
             index=index - 1,
-            show_all_heroes=False,
+            show_all_heroes=True,
             analyze=llm_enabled,
         )
 

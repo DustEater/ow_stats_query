@@ -418,17 +418,34 @@ def _find_cached_remote_image_path(url: str) -> Optional[Path]:
 
 
 def _read_cached_remote_image_bytes(url: str) -> Optional[bytes]:
+    try:
+        from overstats.src.db.icon_cache_db import read_cached_icon_from_db
+        db_data = read_cached_icon_from_db(url)
+        if db_data is not None:
+            return db_data
+    except Exception:
+        pass
     cached_path = _find_cached_remote_image_path(url)
     if cached_path is None:
         return None
     try:
         data = cached_path.read_bytes()
+        try:
+            from overstats.src.db.icon_cache_db import write_cached_icon_to_db
+            write_cached_icon_to_db(url, data)
+        except Exception:
+            pass
+        return data or None
     except Exception:
         return None
-    return data or None
 
 
 def _write_cached_remote_image_bytes(url: str, data: bytes) -> Optional[Path]:
+    try:
+        from overstats.src.db.icon_cache_db import write_cached_icon_to_db
+        write_cached_icon_to_db(url, data)
+    except Exception:
+        pass
     normalized = _normalize_remote_image_url(url)
     if not normalized or not data:
         return None

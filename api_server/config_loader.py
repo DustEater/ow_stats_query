@@ -53,6 +53,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> Dict[str, Any]:
     raw.setdefault("server", {})
     raw.setdefault("rate_limit", {})
     raw.setdefault("bindings_file", "bindings.json")
+    raw["bindings_file"] = _env_override(raw["bindings_file"], "OW_BINDINGS_FILE")
 
     # —— 环境变量覆盖 ——
     # server

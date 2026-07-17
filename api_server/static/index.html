@@ -902,7 +902,12 @@
 
     function abortActiveQuery(section) {
       if (activeRequests[section]) {
-        activeRequests[section].controller.abort();
+        if (activeRequests[section].controller) {
+          activeRequests[section].controller.abort();
+        }
+        if (activeRequests[section].polling !== undefined) {
+          activeRequests[section].polling = false;
+        }
         delete activeRequests[section];
       }
       if (activeProgressTimers[section]) {
@@ -1071,6 +1076,11 @@
       }
     }
 
+    const ASYNC_ENDPOINTS = new Set([
+      "/api/analyze",
+      "/api/sameplay-analyze",
+    ]);
+
     async function runQuery(s, values, btn) {
       const params = new URLSearchParams();
       if (s.needToken !== false) {
@@ -1084,12 +1094,10 @@
       }
       const qs = params.toString();
       const sortedQs = qs;
-      const url = endpoint + (qs ? "?" + qs : "");
       const resultEl = document.getElementById("result");
       const originalText = (btn && btn.dataset.originalText) || s.btnText;
       const requestSection = currentSection;
 
-      // ---------- 1. 前端请求级缓存命中 → 直接用缓存结果
       const cachedData = getDataCache(currentSection, sortedQs);
       if (cachedData && cachedData.success) {
         setStatus("缓存命中（前端缓存）", "ok");
@@ -1106,18 +1114,29 @@
         return;
       }
 
-      // ---------- 2. 未命中 → 使用传统 GET 请求 + 前端模拟进度
       abortActiveQuery(currentSection);
+      setStatus("查询中…");
+      resultEl.innerHTML = "";
+      setButtonLoading(btn, true, originalText);
+      setProgress(2, "准备查询…");
+
+      if (ASYNC_ENDPOINTS.has(endpoint)) {
+        await runAsyncQuery(endpoint, params, s, values, btn, originalText, requestSection);
+      } else {
+        await runSyncQuery(endpoint, params, sortedQs, s, values, btn, originalText, requestSection);
+      }
+    }
+
+    async function runSyncQuery(endpoint, params, sortedQs, s, values, btn, originalText, requestSection) {
+      const qs = params.toString();
+      const url = endpoint + (qs ? "?" + qs : "");
+      const resultEl = document.getElementById("result");
+
       const controller = new AbortController();
       activeRequests[currentSection] = {
         controller: controller,
         stageIdx: 0
       };
-
-      setStatus("查询中…");
-      resultEl.innerHTML = "";
-      setButtonLoading(btn, true, originalText);
-      setProgress(2, "准备查询…");
 
       const stages = [
         { pct: 5, text: "准备查询…" },
@@ -1241,6 +1260,202 @@
           clearInterval(activeProgressTimers[requestSection]);
           delete activeProgressTimers[requestSection];
         }
+        if (currentSection === requestSection) {
+          setButtonLoading(btn, false, originalText);
+        }
+      }
+    }
+
+    async function runAsyncQuery(endpoint, params, s, values, btn, originalText, requestSection) {
+      const resultEl = document.getElementById("result");
+      const paramObj = {};
+      for (const [k, v] of params) {
+        paramObj[k] = v;
+      }
+
+      activeRequests[currentSection] = {
+        taskId: null,
+        polling: true
+      };
+
+      try {
+        setProgress(10, "创建异步任务…");
+        const createResp = await fetch("/api/task/create", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ endpoint, params: paramObj }),
+          cache: "no-store",
+        });
+
+        const createData = await createResp.json();
+        if (!createData.success) {
+          throw new Error(createData.data?.message || "任务创建失败");
+        }
+
+        const taskId = createData.data.task_id;
+        activeRequests[currentSection].taskId = taskId;
+        setStatus(`任务已创建，正在处理… (ID: ${taskId})`);
+
+        const pollInterval = setInterval(async () => {
+          if (!activeRequests[currentSection]?.polling) {
+            clearInterval(pollInterval);
+            return;
+          }
+
+          try {
+            const pollResp = await fetch(`/api/task/${taskId}`, { cache: "no-store" });
+            const pollData = await pollResp.json();
+
+            if (!pollData.success) {
+              clearInterval(pollInterval);
+              throw new Error(pollData.data?.error || "任务查询失败");
+            }
+
+            const task = pollData.data;
+            if (task.status === "done") {
+              clearInterval(pollInterval);
+              activeRequests[currentSection].polling = false;
+
+              const fieldVals = {};
+              for (const [k, el] of Object.entries(values)) fieldVals[k] = (el.value || "").trim();
+
+              if (task.result && task.result.success) {
+                setDataCache(requestSection, JSON.stringify(paramObj), task.result);
+                const tempEl = document.createElement("div");
+                renderResult(task.result, s, tempEl);
+                if (currentSection === requestSection) {
+                  setProgress(100, "完成");
+                  setStatus("查询完成", "ok");
+                  renderResult(task.result, s);
+                  setTimeout(() => hideProgress(), 600);
+                }
+                setSectionCache(requestSection, {
+                  html: tempEl.innerHTML,
+                  statusText: "查询完成",
+                  statusClass: "ok",
+                  fields: fieldVals,
+                });
+              } else {
+                const msg = task.result?.error || task.result?.detail || "任务执行失败";
+                const errBox = document.createElement("div");
+                errBox.className = "text";
+                errBox.style.borderColor = "#5a2a2a";
+                errBox.style.color = "#ff8a8a";
+                errBox.style.whiteSpace = "pre-wrap";
+                errBox.textContent = `任务执行失败\n\n${msg}`;
+                if (currentSection === requestSection) {
+                  setProgress(0, "查询失败");
+                  setStatus(`失败：${msg}`, "err");
+                  resultEl.appendChild(errBox.cloneNode(true));
+                  setTimeout(() => hideProgress(), 800);
+                }
+                setSectionCache(requestSection, {
+                  html: errBox.outerHTML,
+                  statusText: `失败：${msg}`,
+                  statusClass: "err",
+                  fields: fieldVals,
+                });
+              }
+
+              if (currentSection === requestSection) {
+                setButtonLoading(btn, false, originalText);
+              }
+
+            } else if (task.status === "error") {
+              clearInterval(pollInterval);
+              activeRequests[currentSection].polling = false;
+
+              const msg = task.error || "任务执行错误";
+              const errBox = document.createElement("div");
+              errBox.className = "text";
+              errBox.style.borderColor = "#5a2a2a";
+              errBox.style.color = "#ff8a8a";
+              errBox.style.whiteSpace = "pre-wrap";
+              errBox.textContent = `任务执行错误\n\n${msg}`;
+              if (currentSection === requestSection) {
+                setProgress(0, "查询失败");
+                setStatus(`失败：${msg}`, "err");
+                resultEl.appendChild(errBox.cloneNode(true));
+                setTimeout(() => hideProgress(), 800);
+              }
+
+              const fieldVals = {};
+              for (const [k, el] of Object.entries(values)) fieldVals[k] = (el.value || "").trim();
+              setSectionCache(requestSection, {
+                html: errBox.outerHTML,
+                statusText: `失败：${msg}`,
+                statusClass: "err",
+                fields: fieldVals,
+              });
+
+              if (currentSection === requestSection) {
+                setButtonLoading(btn, false, originalText);
+              }
+
+            } else {
+              if (currentSection === requestSection) {
+                setProgress(task.progress_pct || 50, task.stage || "处理中…");
+              }
+            }
+
+          } catch (e) {
+            clearInterval(pollInterval);
+            activeRequests[currentSection].polling = false;
+
+            const errBox = document.createElement("div");
+            errBox.className = "text";
+            errBox.style.borderColor = "#5a2a2a";
+            errBox.style.color = "#ff8a8a";
+            errBox.style.whiteSpace = "pre-wrap";
+            errBox.textContent = `轮询错误：${e.message}`;
+            if (currentSection === requestSection) {
+              setProgress(0, "查询失败");
+              setStatus(`轮询错误：${e.message}`, "err");
+              resultEl.appendChild(errBox.cloneNode(true));
+              setTimeout(() => hideProgress(), 800);
+            }
+
+            const fieldVals = {};
+            for (const [k, el] of Object.entries(values)) fieldVals[k] = (el.value || "").trim();
+            setSectionCache(requestSection, {
+              html: errBox.outerHTML,
+              statusText: `轮询错误：${e.message}`,
+              statusClass: "err",
+              fields: fieldVals,
+            });
+
+            if (currentSection === requestSection) {
+              setButtonLoading(btn, false, originalText);
+            }
+          }
+        }, 2000);
+
+        activeProgressTimers[currentSection] = pollInterval;
+
+      } catch (e) {
+        activeRequests[currentSection].polling = false;
+        const errBox = document.createElement("div");
+        errBox.className = "text";
+        errBox.style.borderColor = "#5a2a2a";
+        errBox.style.color = "#ff8a8a";
+        errBox.style.whiteSpace = "pre-wrap";
+        errBox.textContent = `任务创建失败：${e.message}`;
+        if (currentSection === requestSection) {
+          setProgress(0, "查询失败");
+          setStatus(`任务创建失败：${e.message}`, "err");
+          resultEl.appendChild(errBox.cloneNode(true));
+          setTimeout(() => hideProgress(), 800);
+        }
+
+        const fieldVals = {};
+        for (const [k, el] of Object.entries(values)) fieldVals[k] = (el.value || "").trim();
+        setSectionCache(requestSection, {
+          html: errBox.outerHTML,
+          statusText: `任务创建失败：${e.message}`,
+          statusClass: "err",
+          fields: fieldVals,
+        });
+
         if (currentSection === requestSection) {
           setButtonLoading(btn, false, originalText);
         }

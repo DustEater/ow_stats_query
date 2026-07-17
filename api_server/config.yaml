@@ -61,7 +61,8 @@ features:
   enable_identity_search: true
 
 # ---------- 用户绑定文件 ----------
-bindings_file: "/app/api_server/data/bindings.json"
+# bindings_file: "/app/api_server/data/bindings.json"
+bindings_file: "bindings.json"
 
 # ---------- 服务监听 ----------
 server:

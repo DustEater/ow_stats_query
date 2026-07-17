@@ -218,6 +218,19 @@ def decorate_rendered_image_header(rendered: RenderedImage, player_name: str, bn
 
 def _load_icon_rgba(url: str, *, size: tuple[int, int]) -> Any:
     from PIL import Image
+    import io
+
+    try:
+        from overstats.src.db.icon_cache_db import read_cached_icon_from_db
+        db_data = read_cached_icon_from_db(url)
+        if db_data is not None:
+            try:
+                with Image.open(io.BytesIO(db_data)) as raw_icon:
+                    return _resize_image(raw_icon.convert("RGBA"), size)
+            except Exception:
+                pass
+    except Exception:
+        pass
 
     path = _cached_path_for_url(url, ("heroes", "misc", "maps", "perk", "hero_perks"))
     if (not path or not path.exists()) and url:

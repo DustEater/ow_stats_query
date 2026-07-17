@@ -54,11 +54,22 @@ api_server.log
 # 业务绑定数据（由运行时生成/维护，不要提交到仓库）
 bindings.json
 
-# 缓存 / 临时图像产物（根据 config.yaml 的 TTL 配置生成）
+# 缓存 / 临时图像产物
 cache/
 *.cache
 *.tmp
 data/ow_api/overstats/cache_img/
+
+# 图标资源（运行时自动下载，不要提交）
+data/ow_api/overstats/query_tool_assets/
+
+# 数据库文件（运行时自动创建）
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+
+# 完整的运行时数据目录
+data/
 
 # ===== 本地私有配置（如果存在）=====
 # 约定：真正的生产密钥放在 .local.yaml 或 .env，不提交到仓库
