@@ -58,6 +58,7 @@ bindings.json
 cache/
 *.cache
 *.tmp
+.pai/
 data/ow_api/overstats/cache_img/
 
 # 图标资源（运行时自动下载，不要提交）
@@ -77,3 +78,21 @@ data/
 *.local.yml
 .env
 .env.*
+
+# ===== 前端项目（Taro）=====
+# Node.js 依赖（安装后会产生大量文件）
+node_modules/
+package-lock.json
+yarn.lock
+pnpm-lock.yaml
+
+# 前端构建产物
+dist/
+
+# TypeScript 编译缓存
+*.tsbuildinfo
+
+# 前端开发服务器日志
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
