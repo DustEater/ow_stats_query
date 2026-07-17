@@ -389,14 +389,17 @@ class DashenMatchModule:
             waterfall = render_all_players_waterfall(player_details, match_game_time_sec=detail_root.get("gameTimeSec"))
             waterfall = decorate_rendered_image_header(waterfall, query_full_id, bnet_id=query_bnet_id, subtitle="全员详细数据")
             replies.append(_image_reply(waterfall))
+        else:
+            player_details = []
+            target_id = str(focus_player.get("name") or query_full_id or "").strip() or query_full_id
 
-            if analyze:
-                analysis_result = await self._build_ai_analysis(
-                    match_data=detail_root,
-                    all_player_details=player_details,
-                    target_id=target_id,
-                )
-                self._append_analysis_replies(replies, analysis_result, focus_detail, detail_root)
+        if analyze:
+            analysis_result = await self._build_ai_analysis(
+                match_data=detail_root,
+                all_player_details=player_details,
+                target_id=target_id,
+            )
+            self._append_analysis_replies(replies, analysis_result, focus_detail, detail_root)
 
         return DashenMatchRepliesOutput(
             customer_token=customer_token,
@@ -537,6 +540,10 @@ class DashenMatchModule:
         if analysis_result.get("json") is not None:
             json_data = dict(analysis_result["json"])
             json_data["generated_at"] = time.strftime("%Y-%m-%d %H:%M", time.localtime())
+            
+            text_content = f"【AI锐评】\n评分: {json_data.get('score', '?')}\n{json_data.get('general_summary', '')}\n\n胜负手: {json_data.get('key_to_win_loss', '')}\n\n评价: {json_data.get('evaluation', '')}"
+            replies.append(_text_reply(text_content))
+            
             analysis_image = render_analysis_report(
                 json_data,
                 target_hero_images=build_target_hero_icons(focus_detail["heroList"], size=40),

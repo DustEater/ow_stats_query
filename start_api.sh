@@ -39,12 +39,18 @@ echo "[3/4] 检查并安装依赖 (镜像源: $PIP_INDEX_URL)..."
 pip install --quiet --upgrade pip --index-url "$PIP_INDEX_URL" --trusted-host pypi.tuna.tsinghua.edu.cn
 pip install --quiet -r requirements_for_api.txt --index-url "$PIP_INDEX_URL" --trusted-host pypi.tuna.tsinghua.edu.cn
 
-# --- 4. 启动服务 ---
+# --- 4. 设置环境变量 ---
+if [ -f ".env" ]; then
+    echo "[4/4] 加载环境变量 (.env)..."
+    export $(cat .env | xargs)
+fi
+
+# --- 5. 启动服务 ---
 HOST="${OW_SERVER_HOST:-127.0.0.1}"
 PORT="${OW_SERVER_PORT:-41888}"
 WORKERS="${OW_WORKERS:-2}"
 
-echo "[4/4] 启动 API 服务 (监听 $HOST:$PORT, workers=$WORKERS)"
+echo "[5/5] 启动 API 服务 (监听 $HOST:$PORT, workers=$WORKERS)"
 echo ""
 echo "  健康检查:    http://$HOST:$PORT/health"
 echo "  指标面板:    http://$HOST:$PORT/metrics"
